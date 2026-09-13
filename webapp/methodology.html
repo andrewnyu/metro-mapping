@@ -22,26 +22,30 @@
       12 km surrounding area are divided into H3 hexagons. Water cells are
       removed.</p></article>
     <article><span>2</span><h2>Identify urban cells</h2><p>A cell qualifies when
-      it crosses an absolute OpenStreetMap activity threshold or belongs to a
-      WorldPop high-density centre of at least 50,000 people.</p></article>
+      it holds at least 3 distinct OpenStreetMap establishments, or at least
+      1 km of physical road backed by nearby establishments, or belongs to a
+      WorldPop high-density centre of at least 50,000 people. The road bar was
+      calibrated on five cities against the GHS-SMOD grid and then frozen.</p></article>
     <article><span>3</span><h2>Connect the metro</h2><p>The result keeps the urban
       cells connected to the detected city centre. Short water crossings can
       be bridged, while ordinary rural gaps remain outside.</p></article>
   </section>
 
   <section class="evidence">
-    <div><strong>1.3%</strong><span>Puerto Princesa metro/admin ratio</span></div>
-    <div><strong>193%</strong><span>Iloilo metro/admin ratio</span></div>
-    <div><strong>2.86M</strong><span>Cebu high-density-centre population</span></div>
+    <div><strong>3.5%</strong><span>Puerto Princesa footprint / PSA land area</span></div>
+    <div><strong>480%</strong><span>Iloilo footprint / PSA land area</span></div>
+    <div><strong>0.49</strong><span>Held-out IoU vs GHS-SMOD urban extent (12 cities)</span></div>
   </section>
 
   <section class="copy">
     <h2>How to read the map</h2>
     <p>The boundary is an exploratory built-up activity footprint. It is useful
       for comparing the urban extent with administrative limits, but it is not
-      yet a commuting-based official metropolitan boundary. Results that reach
-      the study edge or lack a qualifying population centre are flagged in the
-      app.</p>
+      yet a commuting-based official metropolitan boundary. Area ratios use
+      declared PSA land areas rather than the OpenStreetMap polygon, and every
+      footprint carries a stable core that survives all nine tested threshold
+      settings. Results that reach the study edge, rest on a proxy boundary or
+      lack a qualifying population centre are flagged in the app.</p>
     <p>Population counts are summed from WorldPop 2020. OpenStreetMap supplies
       roads, establishments, administrative boundaries and water. Night lights
       remain a diagnostic layer. Commercial land-price estimates are retained
