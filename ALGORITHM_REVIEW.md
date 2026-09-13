@@ -1,29 +1,52 @@
-# Metro delineation review — 2026-09-08
+# Metro delineation review — updated 2026-09-13 (feature version 2)
 
-The method is useful for exploratory **built-up activity footprints**. It is
-not yet validated well enough to treat the precise edge as an authoritative
-functional metropolitan boundary. The distinction matters: the
-[EU–OECD functional urban area](https://www.oecd.org/en/publications/the-eu-oecd-definition-of-a-functional-urban-area_d58cb34d-en.html)
-includes a city and its commuting zone. Density and establishments alone do
-not measure commuting integration.
+The 8 September review found five measurement problems that made the published
+point estimates provisional. Feature version 2 (13 September 2026) fixes the
+implementation issues, recalibrates the road bar on declared calibration
+cities against GHS-SMOD, and rebuilds the frozen 17-city cohort with recorded
+input hashes. The per-city numbers now live in generated artifacts, not in
+prose: `output/rerun_v2/paper_tables.md` (Tables 1-2), `validation.json`,
+`calibration*.json` and `rebuild_log.json`.
 
-## What is working
+The method remains an exploratory **CBD-connected built-up activity
+footprint**. It is not a commuting-defined functional urban area
+([EU–OECD definition](https://www.oecd.org/en/publications/the-eu-oecd-definition-of-a-functional-urban-area_d58cb34d-en.html)),
+and the GHSL agreement reported below validates morphology, not labour-market
+integration.
 
-- Absolute eligibility can contract a rural chartered city and expand a small
-  conurbated city. Puerto Princesa versus Iloilo remains a useful qualitative
-  sanity check, rather than a numerical target to tune toward.
-- Population adds urban evidence where OSM activity is missing. Butuan's fetch
-  repair and its independent 141k population centre demonstrate why data
-  quality must be checked before interpreting a zero metro.
-- CBD connectivity and the rural-gap guard stop arbitrary remote urban cells
-  being merged. Separate connector flags make exceptions inspectable.
-- Automatic CBD candidates are constrained to the requested core-city boundary.
-  The added-city audit caught San Fernando's initial seed outside its boundary;
-  after correction, every audited city has an in-boundary seed.
-- Population sums, night-light means, provenance, deterministic connectors,
-  cache validation and regression tests make the pipeline reproducible.
+## Status of the 8 September findings
 
-## Priority findings
+| # | Finding (8 Sep) | Status (13 Sep, v2) |
+| --- | --- | --- |
+| 1 | Physical road length counted twice on two-way roads (1.92-2.00×) | **Fixed.** Raw layer keeps `u,v,key,osmid,oneway`; `features.physical_roads` collapses reciprocal edges by normalized geometry; `road_density_km` is physical, `road_density_km_directed` retained. Measured inflation 1.92-1.99× across the cohort (see `rebuild_log.json`). |
+| 2 | Boundary materially sensitive to OSM bars; thresholds entangled with the inflated measure | **Recalibrated and frozen.** Road bar 1.0 km physical (was 4.0 directed), connector bar 0.5 km, chosen on the five calibration cities only (Cebu, Iloilo, Puerto Princesa, Butuan, Tagum). Mean IoU vs CBD-connected GHS-SMOD is flat (0.55) for 0.5-1.25 km and falls monotonically above 1.5 km; the POI bar changes IoU by < 0.01. Stable core / envelope are exported for every city (`sc`/`se` cell flags, manifest fields). |
+| 3 | Population agreement is not independent validation | **Addressed by external references.** GHS-SMOD (official DEGURBA grid) and GHS-BUILT-S (remote-sensing built-up surface) are aggregated to the same cells and used only to score the final footprint. SMOD shares the DEGURBA concept with the WorldPop branch; BUILT-S is the more independent reference. Both are reported. |
+| 4 | OR rule cannot veto OSM-only false positives | **Open, now measurable.** Precision against the GHSL references is reported per city; Talibon-type cases are visible as low recall-side reference area rather than hidden. |
+| 5 | Study edge, seed, source geometry | **Partly addressed.** `n_metro_edge` still flags clipping; CBD seeds are constrained to the core boundary; boundary provenance (`boundary_source`) and PSA land denominators are exported. Larger envelopes remain future work. |
+| A1 | Administrative denominators not comparable land areas (audit §4) | **Fixed.** `reference_data/psa_city_land_area_2013.csv` supplies declared land areas; ratios use them; the OSM polygon is reported separately; area outside the boundary and administrative land excluded are reported as two numbers. |
+| A3 | Cached features could override current method/raw inputs (Surigao stale) | **Fixed.** `feature_fingerprint` hashes feature config + raw layer files; mismatches rebuild from cached layers. |
+| A6 | Fractional raster-window misalignment | **Fixed.** `population.aligned_window` snaps windows to whole pixels (population cache v2); the calibrated night-light path uses the same helper. Regression test asserts bbox-independence. |
+| A7 | POI category rows counted as establishments | **Fixed.** One row per OSM element with a primary (highest-weight) category; legacy layers fall back to exact-point deduplication and are labelled `geometry_fallback`. |
+
+## Calibration protocol (what was and was not tuned)
+
+1. Rebuild the 17-city cohort's OSM layers and features at v2
+   (`scripts/rebuild_cohort.py`; SHA-256 of every layer recorded).
+2. Declare the reference before looking at any score: GHS-SMOD 2020 class
+   ≥ 21 at the cell centroid, restricted to the component connected to the
+   detected CBD with the same lattice/water-bridge rule as the delineation.
+   Secondary: GHS-BUILT-S 2020 built-up fraction ≥ 0.10, same restriction.
+3. Score a declared grid (POI ∈ {2,3,4}; road ∈ {0.25 … 4.0} km) on the five
+   calibration cities only (`validate_ghsl.py --calibrate`). Choose the centre
+   of the stable plateau, not the sharp optimum.
+4. Freeze the bars in `config.yaml`, export, then score the 12 held-out
+   cities once (`validate_ghsl.py`). Report per-city and macro metrics.
+
+Not tuned: the establishment-access guard (3.0), the population-centre
+thresholds (DEGURBA), water-bridge and connector geometry rules, the CBD
+detector, and the GHSL reference cutoffs.
+
+## Priority findings (8 September 2026, pre-v2; retained for the record)
 
 ### 1. Physical road length is counted twice on most two-way roads
 
@@ -35,15 +58,31 @@ This affects road eligibility, connector support, the CBD and relative scores.
 The current 4 km/cell setting is therefore approximately directed-edge km,
 not 4 km of unique physical roadway.
 
-Next: deduplicate physical segments while preserving distinct carriageways,
-then recalibrate the urban and connector road bars and rerun all cities. Do
-not simply deduplicate and claim the same thresholds preserve the old model.
-No road features or thresholds were changed in this city-addition pass.
+This is a known systematic measurement error in the published point estimates,
+not merely a future refinement. The present thresholds are calibrated to the
+inflated legacy measure, so the results are explicitly provisional.
+
+Fix sequence:
+
+1. Preserve OSM edge identity (`u`, `v`, `key`, `osmid`, `oneway`) and collapse
+   only reciprocal edges with the same normalized geometry. Do not merge
+   geometrically distinct parallel carriageways.
+2. Version the road-feature cache and compute legacy directed length and unique
+   physical length side by side for a full transition audit.
+3. Tune the physical-road and POI bars on calibration cities against external
+   GHSL/PSA labels, then freeze them before evaluating held-out cities. Do not
+   choose thresholds that merely reproduce the old footprints.
+4. Rerun every city and publish before/after areas, threshold settings, and
+   changes to the contraction/expansion anchors.
+
+Simply changing 4 km to 2 km is not sufficient: one-way streets, divided
+carriageways, geometry segmentation, and city-specific network composition keep
+the correction from being exactly one half in every cell.
 
 ### 2. The boundary is materially sensitive to its OSM bars
 
-The read-only audit changes both POI and road thresholds together, keeping
-population thresholds and connectivity rules fixed:
+The original headline stress test changes both POI and road thresholds
+together, keeping population thresholds and connectivity rules fixed:
 
 - Base: 3 POI rows or 4 road km/cell with establishment corroboration.
 - Looser: 2 POI rows / 3 road km/cell.
@@ -59,9 +98,33 @@ and Tacurong **+124.6% / −29.4%**. Cauayan was removed from the published app
 because it had no qualifying population urban centre and was highly
 threshold-sensitive.
 
-Next: report a stable core and a sensitivity fringe, test one parameter at a
-time, and calibrate against withheld cities. Repeat at multiple H3 resolutions:
-raw per-cell counts/road lengths do not transfer unchanged across resolutions.
+The expanded one-parameter audit shows that the road bar drives most of the
+instability in the four original review cities:
+
+| City | POI only, loose / strict | Road only, loose / strict | Stable core / base | Total fringe / base |
+| --- | ---: | ---: | ---: | ---: |
+| Cebu | +3.4% / -3.4% | +22.2% / -14.9% | 84.1% | 39.4% |
+| Iloilo | +3.7% / -0.4% | +48.7% / -25.8% | 74.2% | 74.9% |
+| Tagbilaran | +23.5% / -3.3% | +75.9% / -49.7% | 50.3% | 132.8% |
+| Talibon | +7.3% / 0.0% | +58.0% / -46.4% | 30.4% | 129.0% |
+
+“Total fringe / base” can exceed 100% because it includes both base cells lost
+under stricter settings and possible expansion under looser settings. This
+decomposition also makes the unresolved road-length measurement especially
+important: road deduplication and threshold calibration are the same priority,
+not independent cleanup tasks.
+
+`scripts/audit_metros.py` now reports a nine-run threshold grid: each POI and
+road bar is varied separately and jointly by ±1. Its **stable core** is the
+intersection of all nine footprints; its **sensitivity envelope** is their
+union; and the **sensitivity fringe** is envelope minus core. It also reports
+the base cells lost under stricter settings separately from possible expansion
+under looser settings. These are robustness summaries, not probability or
+confidence intervals.
+
+Next: add the stable-core/base/fringe areas to the results table, calibrate the
+bars against withheld cities, and repeat at multiple H3 resolutions. Raw
+per-cell counts and road lengths do not transfer unchanged across resolutions.
 
 ### 3. Agreement with population is no longer independent validation
 
@@ -88,6 +151,36 @@ always selects a share of each study area, and GIBS is not calibrated radiance.
 Next: distinguish centre qualification from footprint delineation. Evaluate
 built-up surface as corroboration for uncertain fringes; keep calibrated lights
 optional until product-specific thresholds have been validated.
+
+## External-validation protocol
+
+Use external data to test the output rather than another input signal:
+
+1. **Built-up benchmark:** aggregate the 2020
+   [GHS-BUILT-S R2023A built-up surface](https://human-settlement.emergency.copernicus.eu/ghs_buS2023.php)
+   to the same H3 cells. Pre-register the reference rule, then report
+   area-weighted precision, recall, IoU and omission/commission area for the
+   base footprint, stable core and sensitivity envelope.
+2. **Philippine benchmark:** spatially join the
+   [PSA 2020 urban/rural barangay classification](https://psa.gov.ph/content/urban-population-philippines-2020-census-population-and-housing).
+   Report both area-weighted and population-weighted agreement, because
+   barangays are coarser than H3 cells and are not exact built-up boundaries.
+3. **Hold out whole cities:** calibrate POI/physical-road thresholds on cities
+   spanning dense conurbations, compact regional centres and large rural
+   chartered jurisdictions. Freeze the parameters, then report macro-averaged
+   metrics on untouched cities, including Tagbilaran.
+4. **Blind fringe review:** for Cebu, Puerto Princesa and Tagbilaran/Iloilo,
+   sample cells from stable core, base-only fringe, possible expansion and
+   nearby rejected land. Have reviewers classify recent satellite imagery
+   without seeing the model label; publish the sample and disagreement rate.
+5. **Functional validation:** reserve the term *functional urban area* for a
+   later comparison with commuting, origin-destination, or defensible mobility
+   evidence. Built-up agreement alone validates morphology, not labour-market
+   integration.
+
+Do not tune the GHSL built-up cutoff and the metro thresholds on the same held-
+out cities. Publish per-city metrics as well as the average so performance on a
+large city cannot hide a failure on a small, sensitive city.
 
 ### 5. Check the study edge, seed and source geometry
 
@@ -123,5 +216,6 @@ python scripts/prototype_population.py --output-json /tmp/metro-population.json
 ```
 
 The audit does not rewrite features or exports. It may fill raster aggregate
-caches through the normal pipeline. Edge contact, signal disagreement and
-threshold response are review signals, not automatic correctness judgments.
+caches through the normal pipeline. Edge contact, signal disagreement,
+stable-core/fringe membership and threshold response are review signals, not
+automatic correctness judgments.

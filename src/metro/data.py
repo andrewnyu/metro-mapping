@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -36,8 +37,8 @@ class CityData:
 
     boundary: gpd.GeoDataFrame      # official city polygon(s)
     study_region: Polygon           # buffered analysis area (WGS84)
-    pois: gpd.GeoDataFrame          # columns: category, weight, geometry(Point)
-    roads: gpd.GeoDataFrame         # drivable edges, column 'highway'
+    pois: gpd.GeoDataFrame          # one row per OSM element: osm_element, category, weight, geometry(Point)
+    roads: gpd.GeoDataFrame         # drivable directed edges: u, v, key, osmid, oneway, highway
     major_roads: gpd.GeoDataFrame   # subset: arterials only
     water: gpd.GeoDataFrame         # inland water polygons (lakes/rivers/bays)
     source: str                     # 'osm' or 'synthetic'
@@ -98,13 +99,10 @@ def _load_from_osm(cfg: Config, use_cache: bool, progress: ProgressFn = None) ->
     ox.settings.overpass_rate_limit = bool(cfg.get("osm", {}).get("overpass_rate_limit", False))
     ox.settings.overpass_url = _overpass_urls(cfg)[0]
 
-    slug = cfg.city_cache_slug()
     buf = cfg["city"]["study_buffer_km"]
-    cache = cfg.cache_dir
-    f_bound = cache / f"{slug}_boundary.parquet"
-    f_pois = cache / f"{slug}_pois_{buf:g}km.parquet"
-    f_roads = cache / f"{slug}_roads_{buf:g}km.parquet"
-    f_water = cache / f"{slug}_water_{buf:g}km.parquet"
+    paths = layer_paths(cfg)
+    f_bound, f_pois, f_roads, f_water = (
+        paths["boundary"], paths["pois"], paths["roads"], paths["water"])
 
     cached = all(f.exists() for f in (f_bound, f_pois, f_roads, f_water))
     if use_cache and cached:
@@ -131,6 +129,19 @@ def _load_from_osm(cfg: Config, use_cache: bool, progress: ProgressFn = None) ->
 
     major = roads[roads["is_major"]].copy()
     return CityData(boundary, study, pois, roads, major, water, source="osm")
+
+
+def layer_paths(cfg: Config) -> dict[str, Path]:
+    """Cached OSM layer files for the configured city (may not exist yet)."""
+    slug = cfg.city_cache_slug()
+    buf = cfg["city"]["study_buffer_km"]
+    cache = cfg.cache_dir
+    return {
+        "boundary": cache / f"{slug}_boundary.parquet",
+        "pois": cache / f"{slug}_pois_{buf:g}km.parquet",
+        "roads": cache / f"{slug}_roads_{buf:g}km.parquet",
+        "water": cache / f"{slug}_water_{buf:g}km.parquet",
+    }
 
 
 def _overpass_urls(cfg: Config) -> list[str]:
@@ -284,32 +295,79 @@ def _combined_poi_tags(cfg: Config) -> dict:
     return tags
 
 
-def _pois_from_osm_features(gdf: gpd.GeoDataFrame, cfg: Config) -> gpd.GeoDataFrame:
+POI_COLUMNS = ["osm_element", "category", "categories", "weight", "lng", "lat"]
+
+
+def _empty_pois() -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame({c: [] for c in POI_COLUMNS}, geometry=[], crs=WGS84)
+
+
+def _element_id(index_value) -> str:
+    """Stable OSM element identity from an OSMnx features index (type, id)."""
+    if isinstance(index_value, tuple) and len(index_value) == 2:
+        return f"{index_value[0]}{index_value[1]}"
+    return str(index_value)
+
+
+def _pois_from_osm_features(gdf: gpd.GeoDataFrame, cfg: Config,
+                            categories: dict | None = None) -> gpd.GeoDataFrame:
+    """Classify raw OSM features into one row per element.
+
+    An element that matches several categories is counted ONCE. Its primary
+    ``category`` is the highest-weight match (ties: config order) and every
+    match is retained in ``categories`` for inspection. Counting category rows
+    instead would let one mall-with-a-bank count as two establishments.
+    """
+    categories = categories or cfg["poi_categories"]
     if gdf.empty:
-        return gpd.GeoDataFrame(
-            {"category": [], "weight": [], "lng": [], "lat": []}, geometry=[], crs=WGS84
-        )
+        return _empty_pois()
     gdf = gdf.to_crs(WGS84)
     rows = []
-    geoms = []
-    for _, row in gdf.iterrows():
+    for idx, row in gdf.iterrows():
         if row.geometry is None or row.geometry.is_empty:
             continue
+        matches = [
+            (category, float(spec["weight"]))
+            for category, spec in categories.items()
+            if _feature_matches_tags(row, spec["tags"])
+        ]
+        if not matches:
+            continue
         pt = row.geometry.representative_point()
-        for category, spec in cfg["poi_categories"].items():
-            if _feature_matches_tags(row, spec["tags"]):
-                rows.append({
-                    "category": category,
-                    "weight": float(spec["weight"]),
-                    "lng": pt.x,
-                    "lat": pt.y,
-                })
-                geoms.append(pt)
+        rows.append({
+            "osm_element": _element_id(idx),
+            "matches": matches, "lng": pt.x, "lat": pt.y,
+        })
+    return _collapse_to_elements(rows)
+
+
+def _collapse_to_elements(rows: list[dict]) -> gpd.GeoDataFrame:
+    """Merge category matches per OSM element and pick the primary category."""
     if not rows:
-        return gpd.GeoDataFrame(
-            {"category": [], "weight": [], "lng": [], "lat": []}, geometry=[], crs=WGS84
-        )
-    return gpd.GeoDataFrame(rows, geometry=geoms, crs=WGS84)
+        return _empty_pois()
+    merged: dict[str, dict] = {}
+    for row in rows:
+        entry = merged.setdefault(row["osm_element"], {
+            "osm_element": row["osm_element"], "lng": row["lng"], "lat": row["lat"],
+            "matches": [],
+        })
+        for match in row["matches"]:
+            if match not in entry["matches"]:
+                entry["matches"].append(match)
+    out = []
+    for entry in merged.values():
+        primary = max(entry["matches"], key=lambda m: m[1])  # first max wins ties
+        out.append({
+            "osm_element": entry["osm_element"],
+            "category": primary[0],
+            "categories": "|".join(m[0] for m in entry["matches"]),
+            "weight": primary[1],
+            "lng": entry["lng"], "lat": entry["lat"],
+        })
+    frame = pd.DataFrame(out)
+    return gpd.GeoDataFrame(
+        frame[POI_COLUMNS], geometry=gpd.points_from_xy(frame["lng"], frame["lat"]), crs=WGS84
+    )
 
 
 def _feature_matches_tags(row: pd.Series, tags: dict) -> bool:
@@ -345,38 +403,67 @@ def _fetch_pois_by_category(
             continue
         if gdf.empty:
             continue
-        gdf = gdf.to_crs(WGS84)
-        pts = gdf.geometry.representative_point().reset_index(drop=True)  # polygons -> point
-        frames.append(
-            gpd.GeoDataFrame(
-                {
-                    "category": [category] * len(pts),
-                    "weight": float(spec["weight"]),
-                },
-                geometry=pts.values,
-                crs=WGS84,
-            )
-        )
+        # Classify against this category only; elements matched by several
+        # category requests are merged by OSM identity below.
+        frames.append(_pois_from_osm_features(gdf, cfg, categories={category: spec}))
     if len(failures) == len(cfg["poi_categories"]):
         raise failures[-1]
+    frames = [f for f in frames if not f.empty]
     if not frames:
-        return gpd.GeoDataFrame(
-            {"category": [], "weight": []}, geometry=[], crs=WGS84
-        )
-    out = pd.concat(frames, ignore_index=True)
-    out = gpd.GeoDataFrame(out, geometry="geometry", crs=WGS84)
-    out["lng"] = out.geometry.x
-    out["lat"] = out.geometry.y
-    return out
+        return _empty_pois()
+    rows = []
+    for frame in frames:
+        for _, r in frame.iterrows():
+            rows.append({
+                "osm_element": r["osm_element"], "lng": r["lng"], "lat": r["lat"],
+                "matches": [(r["category"], float(r["weight"]))],
+            })
+    return _collapse_to_elements(rows)
+
+
+ROAD_COLUMNS = ["u", "v", "key", "osmid", "oneway", "highway", "is_major", "geometry"]
 
 
 def _fetch_roads(ox, study: Polygon, cfg: Config) -> gpd.GeoDataFrame:
-    G = ox.graph_from_polygon(study, network_type="drive", simplify=True)
-    edges = ox.graph_to_gdfs(G, nodes=False).reset_index(drop=True).to_crs(WGS84)
+    """Directed drivable edges with their OSM identity preserved.
+
+    OSMnx emits one edge per direction, so a two-way street appears twice with
+    reversed geometry. The layer keeps every directed edge (``u``, ``v``,
+    ``key``, ``osmid``, ``oneway``) so that ``features.physical_roads`` can
+    collapse reciprocal pairs into physical segments without guessing.
+    ``retain_all`` keeps islands and other disconnected road components; the
+    delineation stage decides connectivity on the H3 lattice, not the graph.
+    """
+    retain_all = bool(cfg["roads"].get("retain_all_components", True))
+    G = ox.graph_from_polygon(study, network_type="drive", simplify=True,
+                              retain_all=retain_all)
+    edges = ox.graph_to_gdfs(G, nodes=False).reset_index().to_crs(WGS84)
     edges["highway"] = edges["highway"].apply(_first_tag)
     major_classes = set(cfg["roads"]["major_classes"])
     edges["is_major"] = edges["highway"].isin(major_classes)
-    return edges[["highway", "is_major", "geometry"]].copy()
+    edges["osmid"] = edges["osmid"].apply(_osmid_key) if "osmid" in edges else ""
+    edges["oneway"] = edges["oneway"].apply(_as_bool) if "oneway" in edges else False
+    for col in ("u", "v", "key"):
+        if col not in edges:
+            edges[col] = -1
+    return edges[ROAD_COLUMNS].copy()
+
+
+def _osmid_key(v) -> str:
+    if isinstance(v, (list, tuple, set)):
+        return ";".join(str(x) for x in sorted(v, key=str))
+    return str(v)
+
+
+def _as_bool(v) -> bool:
+    if isinstance(v, (list, tuple, set)):
+        return any(_as_bool(x) for x in v)
+    if isinstance(v, str):
+        return v.strip().lower() in {"yes", "true", "1", "-1", "reversible"}
+    try:
+        return bool(v) and not pd.isna(v)
+    except (TypeError, ValueError):
+        return bool(v)
 
 
 def _fetch_water(ox, study: Polygon, cfg: Config) -> gpd.GeoDataFrame:
@@ -440,7 +527,9 @@ def _synthetic_city(cfg: Config, seed: int = 7) -> CityData:
         roads_geom.append(LineString([p0, p1]))
         is_major.append(False)
     roads = gpd.GeoDataFrame(
-        {"highway": ["primary" if m else "residential" for m in is_major],
+        {"u": list(range(len(roads_geom))), "v": list(range(1, len(roads_geom) + 1)),
+         "key": 0, "osmid": [f"syn{i}" for i in range(len(roads_geom))], "oneway": True,
+         "highway": ["primary" if m else "residential" for m in is_major],
          "is_major": is_major},
         geometry=roads_geom, crs=WGS84,
     )
@@ -467,7 +556,9 @@ def _synthetic_city(cfg: Config, seed: int = 7) -> CityData:
                 continue
             rows.append((category, float(spec["weight"]), plng, plat))
     pois = gpd.GeoDataFrame(
-        {"category": [r[0] for r in rows], "weight": [r[1] for r in rows],
+        {"osm_element": [f"synthetic{i}" for i in range(len(rows))],
+         "category": [r[0] for r in rows], "categories": [r[0] for r in rows],
+         "weight": [r[1] for r in rows],
          "lng": [r[2] for r in rows], "lat": [r[3] for r in rows]},
         geometry=[Point(r[2], r[3]) for r in rows], crs=WGS84,
     )

@@ -316,7 +316,11 @@ function renderCityStats() {
     ["Connectors", nConnectors.toLocaleString()],
     ["Land cells", CITY.n_land.toLocaleString()],
     ["Water cells", (CITY.n_water ?? 0).toLocaleString()],
-    ["Boundary area", fmt(CITY.city_km2, 0) + " km²"],
+    ["OSM boundary area", fmt(CITY.city_km2, 0) + " km²"],
+    ["PSA land area", CITY.admin_land_km2 == null ? "—" : fmt(CITY.admin_land_km2, 0) + " km²"],
+    ["Metro / PSA land", CITY.metro_admin_ratio_pct == null ? "—" : fmt(CITY.metro_admin_ratio_pct, 0) + "%"],
+    ["Outside boundary", CITY.metro_outside_admin_km2 == null ? "—" : fmt(CITY.metro_outside_admin_km2, 0) + " km²"],
+    ["Stable core", CITY.stable_core_pct_of_base == null ? "—" : fmt(CITY.stable_core_pct_of_base, 0) + "% of area"],
     ["Study area", fmt(CITY.study_km2, 0) + " km²"],
   ];
   $("#cityStats").innerHTML = stats.map(([k, v]) =>
@@ -324,6 +328,12 @@ function renderCityStats() {
   ).join("");
   if (state.view !== "prices" && CITY.n_metro_edge > 0) {
     $("#cityStats").innerHTML += `<div class="metro-note">The footprint reaches the study boundary (${CITY.n_metro_edge} edge cells). A wider study area may reveal further urban growth.</div>`;
+  }
+  if (state.view !== "prices" && CITY.boundary_source === "point_buffer") {
+    $("#cityStats").innerHTML += `<div class="metro-note">OpenStreetMap exposes this city only as a point, so the boundary shown is an 8 km proxy circle. Area ratios use the PSA land area where available.</div>`;
+  }
+  if (state.view !== "prices" && CITY.sensitivity_fringe_km2 != null && CITY.stable_core_pct_of_base != null && CITY.stable_core_pct_of_base < 75) {
+    $("#cityStats").innerHTML += `<div class="metro-note">Threshold-sensitive footprint: only ${fmt(CITY.stable_core_pct_of_base, 0)}% of the area survives every tested POI/road setting (fringe ${fmt(CITY.sensitivity_fringe_km2, 0)} km²).</div>`;
   }
   if (state.view !== "prices" && CITY.n_urban_centre === 0) {
     $("#cityStats").innerHTML += `<div class="metro-note">No ≥50,000-person high-density population centre in this study area. The footprint is supported by OSM activity; metropolitan status needs review.</div>`;

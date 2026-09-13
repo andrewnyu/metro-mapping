@@ -61,7 +61,8 @@ def raster_path(cfg: Config) -> Path | None:
 def _from_raster(cfg: Config, gdf, path: Path) -> pd.Series:
     """Zonal mean from a calibrated GeoTIFF."""
     import rasterio
-    from rasterio.windows import from_bounds
+
+    from .population import aligned_window
 
     res = cfg["grid"]["h3_resolution"]
     minx, miny, maxx, maxy = gdf.total_bounds
@@ -71,11 +72,9 @@ def _from_raster(cfg: Config, gdf, path: Path) -> pd.Series:
             raise ValueError("Raster must use EPSG:4326 pixel coordinates")
         if abs(src.transform.b) > 1e-12 or abs(src.transform.d) > 1e-12:
             raise ValueError("Rotated rasters are not supported")
-        want = from_bounds(minx - pad, miny - pad, maxx + pad, maxy + pad, src.transform)
-        full = rasterio.windows.Window(0, 0, src.width, src.height)
         try:
-            window = want.intersection(full)
-        except rasterio.errors.WindowError:
+            window = aligned_window(src, (minx, miny, maxx, maxy), pad=pad)
+        except LookupError:
             raise LookupError(
                 "Study area falls outside the night-lights raster — check the city geocode."
             ) from None

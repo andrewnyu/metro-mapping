@@ -93,6 +93,13 @@ python scripts/export_webapp.py --places "Cebu City, Philippines"
   generated files into `/tmp/metro-mapping-vercel` for Vercel deployment.
 - `scripts/audit_metros.py`: read-only signal, clipping, CBD, road-geometry and
   threshold-sensitivity diagnostics; see `ALGORITHM_REVIEW.md`.
+- `scripts/validate_ghsl.py`: external validation against GHS-SMOD /
+  GHS-BUILT-S (never an input); `--calibrate` is restricted to the cohort's
+  calibration cities. `scripts/rebuild_cohort.py` rebuilds the frozen cohort
+  with provenance. `src/metro/sensitivity.py` and `src/metro/ghsl.py` back them.
+- `reference_data/paper_cohort.json`: the frozen 17-city paper cohort and the
+  five calibration cities. `reference_data/psa_city_land_area_2013.csv`: PSA
+  declared land areas used as ratio denominators.
 - `scripts/build_economic_reference.py`: builds the ignored economic reference
   from the sibling bank project, PSA seed, and optional canonical BLGF CSV.
 - `scripts/train_price_model.py`: fits the PHP/m² market-baseline artifact from
@@ -168,7 +175,7 @@ Keep `.gitkeep` files in generated directories.
 
 ## Verification Recipes
 
-Unit tests (55, offline, ~40s). `tests/conftest.py` puts `src/` on `sys.path`,
+Unit tests (56, offline, ~40s). `tests/conftest.py` puts `src/` on `sys.path`,
 so a bare `pytest` works — no `PYTHONPATH` needed:
 
 ```bash
@@ -234,6 +241,19 @@ Expected browser behavior:
 - "Add a city" streams progress and registers a city when OSM succeeds
 
 ## Change Guidelines
+
+- Feature semantics are versioned (`pipeline.FEATURE_VERSION`, currently 2:
+  physical road length, distinct establishments). Bump it whenever a feature
+  column changes meaning; the fingerprint check then rebuilds cached tables
+  from cached OSM layers. Never reuse a v1 table for a v2 threshold.
+- Road bars in `config.yaml` are PHYSICAL km per cell. Do not compare them with
+  pre-v2 values (directed edge km, ~2× larger).
+- Do not tune `metro.min_poi_per_cell` / `min_road_km_per_cell` on held-out
+  cohort cities. Calibrate on `paper_cohort.json`'s calibration cities with
+  `validate_ghsl.py --calibrate`, freeze, then evaluate held-out cities once.
+- Area ratios in the paper use PSA land areas; the OSM polygon area is not a
+  land denominator (Metro Manila includes offshore water, Surigao is a proxy
+  circle).
 
 - Prefer small, focused changes that preserve the existing pipeline shape.
 - Update `README.md` and this file when changing commands, generated files, or
@@ -369,11 +389,13 @@ Expected browser behavior:
 
 ## Good Next Tasks
 
-1. Address the directed-road double counting and POI feature identity issues
-   in `ALGORITHM_REVIEW.md`; recalibrate before replacing existing thresholds.
-   Validate the combined footprints against independent urban-area
-   references and commuting evidence. Talibon has no ≥50k population centre;
-   OR eligibility deliberately retains its OSM-only activity footprint.
+1. Directed-road double counting, POI identity, raster window alignment and
+   cache fingerprinting are fixed in feature version 2 (2026-09-13) and the
+   bars were recalibrated against GHS-SMOD on the calibration cities. Remaining:
+   a blind imagery-interpretation sample on fringe cells, a larger study
+   envelope for Cebu/Metro Manila, and commuting evidence before any
+   "functional" claim. Talibon has no ≥50k population centre; OR eligibility
+   deliberately retains its OSM-only activity footprint.
 2. Supply calibrated VIIRS and validate a product-specific absolute threshold
    before setting `metro.min_calibrated_ntl_for_road_cell`. GIBS is never an
    absolute boundary input. Population and lights use different source years.

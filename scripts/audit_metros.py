@@ -2,8 +2,10 @@
 """Read-only metro diagnostics and threshold sensitivity; never writes exports.
 
 Checks boundary clipping, CBD location, signal agreement, and repeated directed
-road geometry. Sensitivity changes POI/road bars together by one; it is not an
-accuracy score or a replacement calibration.
+road geometry. Sensitivity changes POI and road bars separately and jointly,
+then reports the cells selected under every tested setting (stable core) and
+under only some settings (sensitivity fringe). This is not an accuracy score or
+a replacement for external calibration.
 """
 from __future__ import annotations
 
@@ -16,8 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from shapely.geometry import Point
-from metro import grid, landvalue, pipeline
-from metro.config import load_config, merge_overrides
+from metro import grid, pipeline, sensitivity
+from metro.config import load_config
+
+
+threshold_sensitivity = sensitivity.threshold_sensitivity
 
 
 def audit(place, osm_id=None):
@@ -38,6 +43,7 @@ def audit(place, osm_id=None):
     roads = city.roads.to_crs(city.roads.estimate_utm_crs())
     unique = ~roads.geometry.normalize().to_wkb().duplicated()
     unique_km = float(roads.loc[unique].length.sum() / 1000)
+    feature_version = int(gdf.attrs.get("feature_version", 1) or 1)
     result = {
         "place": place, "osm_id": cfg["city"].get("osm_id"),
         "metro_cells": int(metro.sum()), "metro_h3_km2": base,
@@ -49,14 +55,12 @@ def audit(place, osm_id=None):
         "population_only_metro_pct": 100 * int((metro & uc & ~gdf.osm_urban).sum()) / max(1, int(metro.sum())),
         "population_centre_cells_in_study": int(uc.sum()),
         "road_length_inflation": float(roads.length.sum() / 1000) / unique_km if unique_km else None,
+        "road_length_basis": "physical" if feature_version >= 2 else "directed",
+        "feature_version": feature_version,
+        "poi_identity": gdf.attrs.get("poi_identity"),
     }
-    for name, shift in [("looser", -1), ("stricter", 1)]:
-        alt = merge_overrides(cfg, {"metro": {
-            "min_poi_per_cell": cfg["metro"]["min_poi_per_cell"] + shift,
-            "min_road_km_per_cell": cfg["metro"]["min_road_km_per_cell"] + shift,
-        }})
-        changed = landvalue.delineate_metro(alt, gdf).in_metro
-        result[f"{name}_area_change_pct"] = (float(area[changed].sum()) / base - 1) * 100 if base else None
+    _, sensitivity = threshold_sensitivity(cfg, gdf)
+    result.update(sensitivity)
     return result
 
 
@@ -72,13 +76,19 @@ def main():
         if not cities:
             raise SystemExit("No matching saved cities")
     results, failures = [], []
-    print(f"{'City':24} {'OSM-only%':>10} {'pop-only%':>10} {'edge':>6} {'CBD in':>7} {'roads ×':>8} {'looser%':>9} {'stricter%':>10}", flush=True)
+    print(
+        f"{'City':24} {'OSM-only%':>10} {'pop-only%':>10} {'edge':>6} "
+        f"{'CBD in':>7} {'roads ×':>8} {'core%':>8} {'fringe%':>9} "
+        f"{'looser%':>9} {'stricter%':>10}",
+        flush=True,
+    )
     for c in cities:
         try:
             r = audit(c["place"], c.get("osm_id"))
             results.append(r)
             print(f"{c['name'][:24]:24} {r['osm_only_metro_pct']:10.1f} {r['population_only_metro_pct']:10.1f} "
                   f"{r['metro_edge_cells']:6} {str(r['cbd_in_boundary']):>7} {r['road_length_inflation']:8.2f} "
+                  f"{r['stable_core_pct_of_base']:8.1f} {r['sensitivity_fringe_pct_of_base']:9.1f} "
                   f"{r['looser_area_change_pct']:9.1f} {r['stricter_area_change_pct']:10.1f}", flush=True)
         except Exception as exc:
             failures.append(c["name"])

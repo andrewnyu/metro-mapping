@@ -81,10 +81,33 @@ def ensure_raster(cfg: Config, progress=None) -> Path:
 
 
 # ----------------------------------------------------------------------
+def aligned_window(src, bounds, pad: float = 0.02):
+    """Integer-aligned read window covering `bounds` (plus `pad` degrees).
+
+    ``rasterio.windows.from_bounds`` returns fractional pixel offsets. Reading
+    a fractional window and then using its nominal transform shifts every
+    pixel centre by a sub-pixel amount that depends on the requested bounding
+    box, so the same cell could receive different counts in two runs with
+    different study extents. Snapping the window outward to whole pixels makes
+    pixel-centre coordinates exact and independent of the request.
+    """
+    from rasterio.windows import Window, from_bounds
+
+    minx, miny, maxx, maxy = bounds
+    want = from_bounds(minx - pad, miny - pad, maxx + pad, maxy + pad, src.transform)
+    left = max(0, int(np.floor(want.col_off)))
+    top = max(0, int(np.floor(want.row_off)))
+    right = min(src.width, int(np.ceil(want.col_off + want.width)))
+    bottom = min(src.height, int(np.ceil(want.row_off + want.height)))
+    if right <= left or bottom <= top:
+        raise LookupError("requested bounds do not overlap the raster")
+    return Window(left, top, right - left, bottom - top)
+
+
+# ----------------------------------------------------------------------
 def population_per_cell(cfg: Config, gdf, progress=None) -> pd.Series:
     """Population per H3 cell, summed from raster pixel centres."""
     import rasterio
-    from rasterio.windows import from_bounds
 
     path = ensure_raster(cfg, progress=progress)
     res = cfg["grid"]["h3_resolution"]
@@ -98,12 +121,9 @@ def population_per_cell(cfg: Config, gdf, progress=None) -> pd.Series:
             raise ValueError("Raster must use EPSG:4326 pixel coordinates")
         if abs(src.transform.b) > 1e-12 or abs(src.transform.d) > 1e-12:
             raise ValueError("Rotated rasters are not supported")
-        want = from_bounds(minx - pad, miny - pad, maxx + pad, maxy + pad,
-                           src.transform)
-        full = rasterio.windows.Window(0, 0, src.width, src.height)
         try:
-            window = want.intersection(full)
-        except rasterio.errors.WindowError:
+            window = aligned_window(src, (minx, miny, maxx, maxy), pad=pad)
+        except LookupError:
             # The study area does not overlap the raster at all — almost always
             # a geocoding miss (e.g. an ambiguous city name resolving to another
             # country), not a data problem. Surface it instead of crashing.

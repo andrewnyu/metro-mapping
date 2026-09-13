@@ -15,9 +15,16 @@ import pandas as pd
 from . import nightlights, population
 
 
+# Bump a layer's version whenever its aggregation changes meaning. Population
+# moved to integer-aligned raster windows (v2); the GIBS night-light path is
+# unchanged, so its caches stay valid.
+LAYER_VERSIONS = {"population": 2, "nightlights": 1}
+
+
 def _cached_layer(cfg, gdf, kind, settings, raster, columns, build, rebuild):
     signature = {
-        "version": 1, "cells": sorted(gdf.index), "settings": settings,
+        "version": LAYER_VERSIONS.get(kind, 1), "cells": sorted(gdf.index),
+        "settings": settings,
         "raster": (str(raster.resolve()), raster.stat().st_size, raster.stat().st_mtime_ns)
         if raster is not None and raster.exists() else None,
     }

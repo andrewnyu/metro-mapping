@@ -285,6 +285,26 @@ small; if you add or rename a field, change it in `export_webapp.py`
   `study_km2` / `land_km2`, `source` (`osm` or `synthetic`), and
   `source_error`, economic summary fields, price-model status/diagnostics, and
   local-anchor fields (`price_anchor_*`, baseline source, and interval method).
+- Area accounting (feature version 2): `boundary_source` (`osm_geometry`,
+  `point_buffer`, or `synthetic`), `admin_geometry_km2` (the OSM input polygon,
+  which may include territorial water), `admin_land_km2` / `admin_land_source`
+  / `admin_land_source_url` / `admin_land_note` (declared PSA 2013 land area
+  from `reference_data/psa_city_land_area_2013.csv`, null when not on file),
+  `metro_admin_ratio_pct` (metro polygon over PSA land area, null without a
+  PSA row), `metro_unsmoothed_km2`, `metro_outside_admin_km2` (selected cells
+  outside the administrative geometry), `admin_land_in_grid_km2` and
+  `admin_land_excluded_km2` (administrative land inside the analysed land grid
+  that the footprint excludes). `city_km2` is kept for compatibility and equals
+  `admin_geometry_km2`.
+- Sensitivity fields: `stable_core_km2`, `sensitivity_envelope_km2`,
+  `sensitivity_fringe_km2`, `stable_core_pct_of_base`, `possible_expansion_km2`,
+  `base_sensitive_km2`, `sensitivity_road_step_km` (nine-run grid: POI bar
+  ±1 row, road bar ±`metro.sensitivity_road_step_km`).
+- `provenance`: `feature_version`, `feature_fingerprint` (hash of feature
+  config + raw layer files), `road_length_basis` (`physical` from v2),
+  `road_length_inflation` (directed ÷ physical length), `poi_identity`
+  (`osm_element` or `geometry_fallback`), `poi_rows` / `poi_elements`, grid
+  settings and the delineation thresholds used.
 - City raster fields: `population_source`, `metro_population` (WorldPop counts
   summed within the metro, separate from area-level economic `population`),
   `n_urban_centre` (whole study area), `n_metro_edge` (metro cells on the outer
@@ -314,6 +334,7 @@ small; if you add or rename a field, change it in `export_webapp.py`
 | `pc` | POI count in cell |
 | `bs` | built-up score |
 | `mt` | in metro (0/1) |
+| `sc` / `se` | stable core / sensitivity envelope membership under the nine-run POI/road threshold grid (0/1); omitted with `--no-sensitivity` |
 | `cn` | connector cell used to bridge a supported land gap (0/1) |
 | `ou` / `nu` | OSM urban eligibility / calibrated-lights-plus-roads eligibility (0/1) |
 | `pop` / `pd` | raster population count / population per km²; omitted when disabled or synthetic |
@@ -394,6 +415,50 @@ Important fields:
   roads, POIs, and water.
 - `osm.point_boundary_km`: radius used when OSM has a city point but no boundary
   polygon.
+
+## Measurement conventions (feature version 2)
+
+Feature tables carry a `feature_version` and a `feature_fingerprint`. A cached
+table whose fingerprint differs from the current feature configuration and raw
+layer files is rebuilt from the cached OSM layers instead of being reused, so
+published numbers cannot silently come from an older measurement.
+
+- **Road length is physical.** OSMnx exports one directed edge per direction,
+  so a two-way street appeared twice and directed length was ~1.9-2.0× the
+  unique geometry in the study cities. `features.physical_roads` collapses
+  edges with identical normalized geometry; geometrically distinct parallel
+  carriageways stay separate. `road_density_km` is now physical km per cell
+  and `road_density_km_directed` is retained for the transition audit. The
+  raw road layer keeps `u`, `v`, `key`, `osmid` and `oneway`, and keeps
+  disconnected components (islands) because connectivity is decided on the H3
+  lattice, not the graph.
+- **Establishments are distinct OSM elements.** One element that matches
+  several categories (a mall with a bank) counts once; its primary category is
+  the highest-weight match and all matches are kept in `categories`. Legacy
+  layers without element identity fall back to exact-point deduplication
+  (`poi_identity = geometry_fallback`).
+- **Raster windows are integer-aligned.** Population and calibrated-light
+  reads snap the requested window outward to whole pixels, so a cell's count
+  does not depend on the requested bounding box. Population aggregates are
+  cache version 2.
+- **Administrative denominators are declared land areas.** Ratios use the PSA
+  2013 land area where the city is on file; the OSM polygon area is still
+  reported as `admin_geometry_km2`. Selected area outside the boundary and
+  administrative land excluded from the footprint are reported separately.
+- **Thresholds are calibrated on declared cities and frozen.**
+  `reference_data/paper_cohort.json` names the 17-city cohort and the five
+  calibration cities. `scripts/validate_ghsl.py --calibrate` scores a POI/road
+  grid on the calibration cities only against GHS-SMOD; the chosen bars are
+  written to `config.yaml` and then the held-out cities are scored once.
+
+External validation (read-only; downloads GHSL 100 m built-up tiles and the
+1 km SMOD grid into `data/ghsl_cache/` on first use):
+
+```bash
+python scripts/validate_ghsl.py --calibrate --output-json output/rerun_v2/calibration.json
+python scripts/validate_ghsl.py --output-json output/rerun_v2/validation.json --output-md output/rerun_v2/validation.md
+python scripts/rebuild_cohort.py --output-json output/rerun_v2/rebuild_log.json
+```
 
 ## Metro Principles
 
@@ -622,7 +687,37 @@ with population for the Degree-of-Urbanisation method; another absolute signal.
   with drift monitoring by observation date.
 - Until then, treat peso outputs as indicative and prefer the relative index.
 
-## Prototype findings — population & night lights
+## Rerun v2 results (2026-09-13)
+
+The numbers below are generated from run artifacts (`output/rerun_v2/`):
+`paper_tables.md` (Tables 1-2), `validation.json`, `calibration.json` /
+`calibration_fine.json`, `rebuild_log.json` (layer SHA-256 per city). Do not
+hand-edit them; rerun `scripts/build_paper_tables.py`.
+
+Headline changes versus the 6 September numbers, and why:
+
+- Road length is physical (directed/physical 1.92-1.99× in the cohort) and
+  establishments are distinct OSM elements, so the old 4 km directed bar was
+  replaced. The new 1.0 km physical bar was chosen on the five calibration
+  cities against CBD-connected GHS-SMOD (IoU plateau 0.5-1.25 km, POI bar
+  irrelevant) and frozen before the twelve held-out cities were scored.
+- Denominators are PSA 2013 declared land areas. Bacolod and Kalibo, which
+  looked like contraction cases against their OSM polygons, are expansion
+  cases against declared land; Surigao is flagged as a proxy circle.
+- The calibrated footprint tracks the DEGURBA urban-cluster extent (class ≥
+  21), which includes peri-urban land, so most footprints are larger than
+  before. Held-out macro IoU is 0.49 (precision 0.66, recall 0.65); the
+  GHS-BUILT-S ≥ 0.10 reference is a dense-core comparison (IoU 0.10, recall
+  1.00) and the cutoff-free contrast is mean built fraction 0.016-0.089 inside
+  the footprint versus 0.000-0.011 outside.
+- Every footprint carries a stable core (55-96% of base area) and a fringe.
+
+See `output/rerun_v2/paper_tables.md` for the per-city tables and
+`ALGORITHM_REVIEW.md` for the status of each audit finding. The sections that
+follow are retained as history of the pre-v2 prototypes; their absolute
+numbers are superseded.
+
+## Prototype findings — population & night lights (historical, pre-v2)
 
 The layers are now integrated; these commands remain read-only diagnostics.
 The population report shows summed H3 area, both combined and OSM-only IoU,
@@ -675,7 +770,7 @@ from the 8-bit GIBS fallback — a calibrated VNL raster should improve it.
 *Caveat:* the "bright cells outside metro" counter uses a 90th-percentile cut,
 so it always flags ~10% of cells and should not be read as pure error.
 
-## Integration findings (2026-09-06)
+## Integration findings (2026-09-06) — historical, pre-v2 numbers
 
 - Butuan's boundary was correct: [OSM R14141553](https://www.openstreetmap.org/relation/14141553).
   The empty cached POI layer was reproducible when the combined request and
@@ -736,7 +831,7 @@ service is suitable for modest interactive use; use a dedicated provider or
 self-hosted tiles if traffic grows.
 
 
-## Additional study cities (2026-09-08)
+## Additional study cities (2026-09-08) — historical, pre-v2 numbers
 
 Verified relation pins and spelling/place aliases cover these nine additions.
 “Naga” means Naga City, Camarines Sur; “Illigan City” resolves to Iligan City.
@@ -778,11 +873,14 @@ python scripts/audit_metros.py --output-json /tmp/metro-audit.json
 
 The audit reports metro cells at the outer study-grid edge, whether the detected
 CBD lies in the input boundary, population/OSM-only support, directed-road
-length inflation relative to unique geometry, and the effect of moving both
-POI and road bars by one. These are diagnostics, not accuracy scores. Read
+length inflation relative to unique geometry, and a nine-run sensitivity grid
+that moves the POI and road bars separately and jointly by one. It reports the
+intersection as the stable core and union-minus-intersection as the sensitivity
+fringe. These are robustness diagnostics, not accuracy scores or confidence
+intervals. Read
 [`ALGORITHM_REVIEW.md`](ALGORITHM_REVIEW.md) for the interpretation and priorities.
 
-## Second city extension (2026-09-08)
+## Second city extension (2026-09-08) — historical, pre-v2 numbers
 
 ```bash
 python scripts/export_webapp.py --places \
@@ -813,7 +911,7 @@ Cauayan was removed from the published catalog on 2026-09-08. Its footprint had
 no qualifying population urban centre and changed sharply under the threshold
 stress test, so it was not reliable enough for the current app.
 
-## Northern Luzon city adjustment (2026-09-08)
+## Northern Luzon city adjustment (2026-09-08) — historical, pre-v2 numbers
 
 ```bash
 python scripts/export_webapp.py --places \

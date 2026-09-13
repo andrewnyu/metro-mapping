@@ -30,10 +30,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import geopandas as gpd  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from metro import grid, landvalue, mapviz, pipeline  # noqa: E402
-from metro.config import load_config, normalise_osm_id, fallback_osm_id  # noqa: E402
+from metro import grid, landvalue, mapviz, pipeline, sensitivity  # noqa: E402
+from metro.config import REPO_ROOT, load_config, normalise_osm_id, fallback_osm_id  # noqa: E402
 
 WEBAPP_DATA = Path(__file__).resolve().parents[1] / "webapp" / "data"
+PSA_LAND_AREA = REPO_ROOT / "reference_data" / "psa_city_land_area_2013.csv"
 
 # component order must match the app's weight sliders
 COMPONENTS = ["access_cbd", "access_major_road", "establishment_access",
@@ -75,6 +76,64 @@ def _resolved_place(cfg, place: str) -> str:
     return place
 
 
+def _norm_city(name: str) -> str:
+    tokens = [t for t in re.sub(r"[^a-z0-9]+", " ", str(name).lower()).split() if t != "city"]
+    return " ".join(tokens)
+
+
+def psa_land_area(name: str, path: Path = PSA_LAND_AREA) -> dict | None:
+    """Declared PSA land area for a core city, or None when not on file.
+
+    OSM relations can include territorial water, and a geocoded point city is
+    represented by a proxy circle, so the OSM polygon is not a comparable land
+    denominator. Ratios use this table when a row exists.
+    """
+    if not path.exists():
+        return None
+    table = pd.read_csv(path)
+    key = _norm_city(name.split(",")[0])
+    table["_key"] = table["core_city"].map(_norm_city)
+    exact = table[table["_key"] == key]
+    if exact.empty:
+        exact = table[[key.startswith(k + " ") for k in table["_key"]]]
+    if exact.empty:
+        return None
+    row = exact.iloc[0]
+    return {
+        "admin_land_km2": float(row["psa_land_km2"]),
+        "admin_land_source": str(row["land_area_basis"]),
+        "admin_land_source_url": str(row["source_url"]),
+        "admin_land_note": None if pd.isna(row.get("notes")) else str(row["notes"]),
+    }
+
+
+def footprint_geometry_stats(gdf, city) -> dict:
+    """Area accounting that separates 'grew beyond the line' from 'shrank inside it'.
+
+    A single metro/admin ratio conflates two processes. These figures report
+    the unsmoothed selected area outside the administrative geometry and the
+    administrative land (within the analysed land grid) that the footprint
+    excludes, each on its own.
+    """
+    utm = gdf.estimate_utm_crs()
+    cells_m = gdf.to_crs(utm)
+    metro_union = cells_m.loc[gdf["in_metro"]].geometry.union_all()
+    land_union = cells_m.geometry.union_all()
+    out = {
+        "metro_unsmoothed_km2": float(metro_union.area / 1e6),
+        "metro_outside_admin_km2": None, "admin_land_in_grid_km2": None,
+        "admin_land_excluded_km2": None,
+    }
+    if city.boundary is None or city.boundary.empty:
+        return out
+    admin_m = city.boundary.to_crs(utm).geometry.union_all()
+    admin_in_grid = admin_m.intersection(land_union)
+    out["metro_outside_admin_km2"] = float(metro_union.difference(admin_m).area / 1e6)
+    out["admin_land_in_grid_km2"] = float(admin_in_grid.area / 1e6)
+    out["admin_land_excluded_km2"] = float(admin_in_grid.difference(metro_union).area / 1e6)
+    return out
+
+
 def _area_km2(gdf_or_geom) -> float:
     if isinstance(gdf_or_geom, gpd.GeoDataFrame):
         metric = gdf_or_geom.to_crs(gdf_or_geom.estimate_utm_crs())
@@ -87,6 +146,7 @@ def _area_km2(gdf_or_geom) -> float:
 def export_city(
     cfg, place: str, synthetic: bool = False, rebuild: bool = False,
     progress=None, osm_id: str | None = None, require_osm: bool = False,
+    with_sensitivity: bool = True,
 ) -> dict:
     place = _resolved_place(cfg, place)
     cfg["city"]["place"] = place
@@ -109,6 +169,12 @@ def export_city(
         if city.source_error:
             detail += f" OSM error: {city.source_error}"
         raise LookupError(f"Couldn't build “{place}” from OpenStreetMap.{detail}")
+    sens_summary = None
+    sens_masks = None
+    if with_sensitivity and "cell_area_km2" in gdf.columns:
+        if progress:
+            progress(0.905, "Running threshold sensitivity grid…")
+        sens_masks, sens_summary = sensitivity.threshold_sensitivity(cfg, gdf)
     if progress:
         progress(0.92, "Writing GeoJSON layers…")
 
@@ -142,6 +208,9 @@ def export_city(
         gdf["is_connector"].astype(int).values
         if "is_connector" in gdf.columns else 0
     )
+    if sens_masks is not None:
+        ex["sc"] = sens_masks["stable_core"].reindex(gdf.index).fillna(False).astype(int).values
+        ex["se"] = sens_masks["envelope"].reindex(gdf.index).fillna(False).astype(int).values
     ex = ex.reset_index(drop=True)
     (WEBAPP_DATA / f"{slug}_cells.geojson").write_text(ex.to_json())
 
@@ -203,6 +272,30 @@ def export_city(
     econ = gdf.attrs.get("economics", {})
     price_model = gdf.attrs.get("price_model", {})
     first = gdf.iloc[0]
+    geometry_stats = footprint_geometry_stats(gdf, city)
+    psa = None if synthetic else psa_land_area(place)
+    boundary_source = "synthetic" if synthetic else "osm_geometry"
+    if (city.boundary is not None and "boundary_source" in city.boundary.columns
+            and str(city.boundary["boundary_source"].iloc[0]) == "point_buffer"):
+        boundary_source = "point_buffer"
+    ratio_pct = None
+    if psa and psa["admin_land_km2"] > 0:
+        ratio_pct = 100.0 * metro_area / psa["admin_land_km2"]
+    provenance = {
+        "feature_version": gdf.attrs.get("feature_version"),
+        "feature_fingerprint": gdf.attrs.get("feature_fingerprint"),
+        "road_length_basis": "physical" if (gdf.attrs.get("feature_version") or 1) >= 2 else "directed",
+        "road_length_inflation": gdf.attrs.get("road_length_inflation"),
+        "poi_identity": gdf.attrs.get("poi_identity"),
+        "poi_rows": gdf.attrs.get("poi_rows"), "poi_elements": gdf.attrs.get("poi_elements"),
+        "h3_resolution": cfg["grid"]["h3_resolution"],
+        "study_buffer_km": cfg["city"]["study_buffer_km"],
+        "metro_thresholds": {k: cfg["metro"].get(k) for k in (
+            "min_poi_per_cell", "min_road_km_per_cell",
+            "min_establishment_access_for_road_cell", "bridge_gap", "connector_gap",
+            "connector_min_component_cells", "connector_min_road_km_per_cell",
+            "connector_min_establishment_access")},
+    }
     print(f"  {place:32} land={len(gdf):>5}  metro={int(gdf['in_metro'].sum()):>4}  "
           f"water_excl={gdf.attrs.get('n_water_excluded', 0):>4}")
     return {
@@ -219,6 +312,29 @@ def export_city(
         "n_metro_edge": metro_edge_cells,
         "metro_km2": r(metro_area, 1), "city_km2": r(city_area, 1),
         "study_km2": r(study_area, 1), "land_km2": r(land_area, 1),
+        "boundary_source": boundary_source,
+        "admin_geometry_km2": r(city_area, 1),
+        "admin_land_km2": None if not psa else r(psa["admin_land_km2"], 2),
+        "admin_land_source": None if not psa else psa["admin_land_source"],
+        "admin_land_source_url": None if not psa else psa["admin_land_source_url"],
+        "admin_land_note": None if not psa else psa["admin_land_note"],
+        "metro_admin_ratio_pct": None if ratio_pct is None else r(ratio_pct, 1),
+        "metro_unsmoothed_km2": r(geometry_stats["metro_unsmoothed_km2"], 1),
+        "metro_outside_admin_km2": None if geometry_stats["metro_outside_admin_km2"] is None
+        else r(geometry_stats["metro_outside_admin_km2"], 1),
+        "admin_land_in_grid_km2": None if geometry_stats["admin_land_in_grid_km2"] is None
+        else r(geometry_stats["admin_land_in_grid_km2"], 1),
+        "admin_land_excluded_km2": None if geometry_stats["admin_land_excluded_km2"] is None
+        else r(geometry_stats["admin_land_excluded_km2"], 1),
+        "stable_core_km2": None if not sens_summary else r(sens_summary["stable_core_km2"], 1),
+        "sensitivity_envelope_km2": None if not sens_summary else r(sens_summary["sensitivity_envelope_km2"], 1),
+        "sensitivity_fringe_km2": None if not sens_summary else r(sens_summary["sensitivity_fringe_km2"], 1),
+        "stable_core_pct_of_base": None if not sens_summary or sens_summary["stable_core_pct_of_base"] is None
+        else r(sens_summary["stable_core_pct_of_base"], 1),
+        "possible_expansion_km2": None if not sens_summary else r(sens_summary["possible_expansion_km2"], 1),
+        "base_sensitive_km2": None if not sens_summary else r(sens_summary["base_sensitive_km2"], 1),
+        "sensitivity_road_step_km": None if not sens_summary else sens_summary["road_step_km"],
+        "provenance": provenance,
         "source": city.source,
         "population_source": gdf.attrs.get("population_source", "disabled"),
         "metro_population": round(float(gdf.loc[gdf["in_metro"], "population"].sum()))
@@ -283,8 +399,14 @@ def build_manifest(cfg, cities: list[dict]) -> dict:
     }
 
 
+def _jsonable(value):
+    if hasattr(value, "item"):
+        return value.item()
+    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+
+
 def write_manifest(manifest: dict) -> None:
-    manifest_path().write_text(json.dumps(manifest, indent=0))
+    manifest_path().write_text(json.dumps(manifest, indent=0, default=_jsonable))
 
 
 def upsert_city(cfg, city: dict) -> dict:
@@ -341,6 +463,10 @@ def main() -> None:
         "--replace-manifest", action="store_true",
         help="Replace the saved-city list instead of upserting exported cities.",
     )
+    ap.add_argument(
+        "--no-sensitivity", action="store_true",
+        help="Skip the nine-run threshold sensitivity grid (faster, no stable core fields).",
+    )
     args = ap.parse_args()
 
     WEBAPP_DATA.mkdir(parents=True, exist_ok=True)
@@ -351,7 +477,7 @@ def main() -> None:
     cities = [
         export_city(
             cfg, p, synthetic=args.synthetic, rebuild=args.rebuild,
-            require_osm=not args.synthetic,
+            require_osm=not args.synthetic, with_sensitivity=not args.no_sensitivity,
         )
         for p in places
     ]

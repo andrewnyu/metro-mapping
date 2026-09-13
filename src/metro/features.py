@@ -5,11 +5,13 @@ spatial-economics features that drive land value:
 
     dist_cbd_km            haversine distance to the detected downtown
     dist_major_road_km     distance to the nearest arterial
-    poi_count              POIs whose point falls in the cell
-    poi_weighted_density   sum of category weights in the cell
+    poi_count              DISTINCT OSM establishments whose point falls in the cell
+    poi_weighted_density   sum of primary-category weights in the cell
     establishment_access   gravity access:  sum_j w_j * exp(-d_ij / scale)
-    road_density_km        total road length clipped to the cell
-    poi_count_<category>    per-category counts (handy for inspection)
+    road_density_km        PHYSICAL road length clipped to the cell (reciprocal
+                           directed edges collapsed; see physical_roads)
+    road_density_km_directed  legacy directed-edge length, kept for the audit
+    poi_count_<category>    per-category counts of primary categories
 
 The output is a GeoDataFrame keyed by H3 id with the cell polygon geometry,
 ready for the model stage and direct rendering on a map.
@@ -111,8 +113,15 @@ def build_features(cfg: Config, city: CityData, cells: list[str] | None = None,
 
     # --- cheap, mask-relevant features first ---------------------------
     _p(0.85, "Counting POIs & road density per cell…")
-    _add_poi_counts(gdf, city.pois, res, cfg)
-    gdf["road_density_km"] = _road_density(gdf, city.roads, metric_crs)
+    pois, poi_identity = distinct_pois(city.pois)
+    _add_poi_counts(gdf, pois, res, cfg)
+    physical = physical_roads(city.roads)
+    gdf["road_density_km"] = _road_density(gdf, physical, metric_crs)
+    gdf["road_density_km_directed"] = _road_density(gdf, city.roads, metric_crs)
+    gdf.attrs["poi_identity"] = poi_identity
+    gdf.attrs["poi_rows"] = int(len(city.pois))
+    gdf.attrs["poi_elements"] = int(len(pois))
+    gdf.attrs["road_length_inflation"] = _length_ratio(city.roads, physical, metric_crs)
 
     # --- drop water cells, then work only on the land grid -------------
     _p(0.90, "Masking out water cells…")
@@ -139,7 +148,7 @@ def build_features(cfg: Config, city: CityData, cells: list[str] | None = None,
 
     # --- gravity establishment access ----------------------------------
     gdf["establishment_access"] = _establishment_access(
-        cell_xy, city.pois, metric_crs,
+        cell_xy, pois, metric_crs,
         scale_km=cfg["landvalue"]["decay_scale_km"].get("establishment", 1.5),
     )
     gdf.attrs["n_land_cells"] = n_land
@@ -234,6 +243,47 @@ def _establishment_access(cell_xy: np.ndarray, pois: gpd.GeoDataFrame, metric_cr
         d = cdist(cell_xy[s : s + chunk], poi_xy)  # meters
         out[s : s + chunk] = (np.exp(-d / scale_m) * w).sum(axis=1)
     return out
+
+
+def physical_roads(roads: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Collapse reciprocal directed edges into physical road segments.
+
+    OSMnx emits a two-way street as two directed edges with reversed geometry,
+    so summing directed edges counts most roads twice (about 1.9-2.0x in the
+    study cities). Two edges are the same physical segment when their
+    normalized geometry is identical; that keeps geometrically distinct
+    parallel carriageways separate. Works for legacy cached layers without
+    identity columns, because the rule needs only geometry.
+    """
+    if roads is None or roads.empty:
+        return roads
+    key = roads.geometry.normalize().to_wkb()
+    return roads.loc[~key.duplicated()].copy()
+
+
+def distinct_pois(pois: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, str]:
+    """One row per establishment plus how identity was established.
+
+    New layers carry ``osm_element``. Legacy cached layers hold one row per
+    category match with no identity, so the fallback treats rows sharing an
+    exact representative point as one element and keeps its highest-weight
+    category. That mirrors the primary-category policy in ``data.py``.
+    """
+    if pois is None or pois.empty:
+        return pois, "empty"
+    if "osm_element" in pois.columns:
+        return pois.drop_duplicates("osm_element").copy(), "osm_element"
+    ordered = pois.assign(_wkb=pois.geometry.to_wkb()).sort_values(
+        "weight", ascending=False, kind="stable")
+    return ordered.drop_duplicates("_wkb").drop(columns="_wkb").copy(), "geometry_fallback"
+
+
+def _length_ratio(roads, physical, metric_crs) -> float | None:
+    if roads is None or roads.empty or physical is None or physical.empty:
+        return None
+    directed = float(roads.to_crs(metric_crs).length.sum())
+    unique = float(physical.to_crs(metric_crs).length.sum())
+    return directed / unique if unique > 0 else None
 
 
 def _road_density(gdf: gpd.GeoDataFrame, roads: gpd.GeoDataFrame, metric_crs) -> np.ndarray:

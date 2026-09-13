@@ -1,0 +1,118 @@
+{
+  "description": "Frozen 17-city cohort reported in the extended abstract. The web app may carry more cities; paper tables are generated only from this list.",
+  "h3_resolution": 8,
+  "study_buffer_km": 12.0,
+  "calibration_cities": [
+    "Cebu City",
+    "Iloilo City",
+    "Puerto Princesa City",
+    "Butuan City",
+    "Tagum City"
+  ],
+  "cities": [
+    {
+      "name": "Bacolod City",
+      "place": "Bacolod City, Philippines",
+      "osm_id": "R11349321",
+      "slug": "bacolod_city"
+    },
+    {
+      "name": "Butuan City",
+      "place": "Butuan City",
+      "osm_id": null,
+      "slug": "butuan_city"
+    },
+    {
+      "name": "Cagayan de Oro",
+      "place": "Cagayan de Oro, Philippines",
+      "osm_id": null,
+      "slug": "cagayan_de_oro"
+    },
+    {
+      "name": "Cebu City",
+      "place": "Cebu City",
+      "osm_id": null,
+      "slug": "cebu_city"
+    },
+    {
+      "name": "Davao City",
+      "place": "Davao City, Philippines",
+      "osm_id": null,
+      "slug": "davao_city"
+    },
+    {
+      "name": "Dumaguete City",
+      "place": "Dumaguete City, Philippines",
+      "osm_id": null,
+      "slug": "dumaguete_city"
+    },
+    {
+      "name": "Iloilo City",
+      "place": "Iloilo City, Philippines",
+      "osm_id": null,
+      "slug": "iloilo_city"
+    },
+    {
+      "name": "Kalibo",
+      "place": "Kalibo, Aklan, Philippines",
+      "osm_id": null,
+      "slug": "kalibo"
+    },
+    {
+      "name": "Ormoc City",
+      "place": "Ormoc City",
+      "osm_id": "R5426241",
+      "slug": "ormoc_city"
+    },
+    {
+      "name": "Puerto Princesa City",
+      "place": "Puerto Princesa City, Philippines",
+      "osm_id": "R9481097",
+      "slug": "puerto_princesa_city"
+    },
+    {
+      "name": "San Carlos City",
+      "place": "San Carlos City, Negros Occidental, Philippines",
+      "osm_id": "R145727",
+      "slug": "san_carlos_city"
+    },
+    {
+      "name": "Surigao City",
+      "place": "Surigao City, Philippines",
+      "osm_id": null,
+      "slug": "surigao_city"
+    },
+    {
+      "name": "Tacloban City",
+      "place": "Tacloban City, Philippines",
+      "osm_id": null,
+      "slug": "tacloban_city"
+    },
+    {
+      "name": "Tagbilaran City",
+      "place": "Tagbilaran City",
+      "osm_id": "R16062887",
+      "slug": "tagbilaran_city"
+    },
+    {
+      "name": "Tagum City",
+      "place": "Tagum City, Philippines",
+      "osm_id": null,
+      "slug": "tagum_city"
+    },
+    {
+      "name": "Talibon bohol",
+      "place": "Talibon bohol",
+      "osm_id": null,
+      "slug": "talibon_bohol"
+    },
+    {
+      "name": "Zamboanga City",
+      "place": "Zamboanga City, Philippines",
+      "osm_id": "R3617877",
+      "slug": "zamboanga_city"
+    }
+  ],
+  "frozen_on": "2026-09-13",
+  "note": "Places are spelled exactly as first built so cached OSM layer slugs resolve; osm_id pins are the verified relations."
+}
