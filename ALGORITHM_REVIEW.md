@@ -46,6 +46,40 @@ Not tuned: the establishment-access guard (3.0), the population-centre
 thresholds (DEGURBA), water-bridge and connector geometry rules, the CBD
 detector, and the GHSL reference cutoffs.
 
+## Two-tier product, density floor and travel time (13 September, later the same day)
+
+Reviewing the v2 numbers showed the calibrated extent adding area faster than
+people (marginal density of the added land 290-660 persons/km² in Cebu, Davao,
+Iloilo and Tagbilaran): calibrating to SMOD class ≥ 21 pulls the road bar down
+until barangay road grids in farmland qualify. Three changes, all declared
+before rescoring:
+
+1. **Density floor on road-only cells.** A cell that qualifies only through
+   roads must also reach 300 persons/km² (WorldPop; the DEGURBA urban-cluster
+   floor). This is a declared constant, not tuned. Cebu's extent fell from
+   629 to 354 km² while keeping 2.93 of 3.09 million people.
+2. **Two tiers.** The extent (tier 2) is as before with the floor. The core
+   (tier 1) applies the same rule inside the extent with a 1,500 persons/km²
+   floor (the DEGURBA urban-centre value), no land connectors, scored against
+   SMOD class ≥ 23. Core calibration is flat (IoU 0.66-0.68 for POI bars 3-8
+   and road bars 0.5-3 km): the floor and urban-centre membership define the
+   core, so the bars were frozen at the extent's POI bar and 1.0 km.
+3. **Road travel time to the CBD** (`src/metro/traveltime.py`): inbound
+   Dijkstra on the directed OSM drive graph at free-flow class speeds, cached
+   per grid, exported per cell (`tt`) and summarised as 30/45/60-minute reach.
+   Philippine commuting is road-based, so this is the functional proxy; it
+   ignores congestion, waiting and ferries and is a lower bound. An optional
+   cut (`metro.max_travel_time_min`) exists and is off.
+
+**Disclosure.** The extent bar was re-frozen (1.0 → 0.75 km, the centre of the
+new plateau with the floor active) using the five calibration cities only,
+and the twelve held-out cities were then scored a second time. They had
+already been scored once under the pre-floor rule, so the held-out set is no
+longer strictly untouched by the study: the floor and the tiers were motivated
+by a domain argument about marginal density, not by held-out scores, and no
+threshold was chosen on held-out cities. A third scoring of the same cities
+should not be reported as held-out.
+
 ## Priority findings (8 September 2026, pre-v2; retained for the record)
 
 ### 1. Physical road length is counted twice on most two-way roads

@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import pandas as pd  # noqa: E402
 
-from metro import ghsl, grid, landvalue, pipeline, sensitivity  # noqa: E402
+from metro import ghsl, grid, landvalue, pipeline, sensitivity, traveltime  # noqa: E402
 from metro.config import load_config, merge_overrides  # noqa: E402
 
 COHORT = ROOT / "reference_data" / "paper_cohort.json"
@@ -76,10 +76,13 @@ def cbd_connected(cfg, gdf, mask) -> pd.Series:
 def reference_masks(cfg, gdf) -> dict[str, pd.Series]:
     v = cfg["validation"]["ghsl"]
     smod_any = gdf["ghs_smod"] >= int(v.get("smod_min_class", 21))
+    smod_dense_any = gdf["ghs_smod"] >= int(v.get("smod_core_min_class", 23))
     built_any = gdf["ghs_built_frac"] >= float(v.get("builtup_fraction_min", 0.10))
     return {
         "smod_cbd": cbd_connected(cfg, gdf, smod_any),
         "smod_any": smod_any,
+        "smod_dense_cbd": cbd_connected(cfg, gdf, smod_dense_any),
+        "smod_dense_any": smod_dense_any,
         "built_cbd": cbd_connected(cfg, gdf, built_any),
         "built_any": built_any,
     }
@@ -100,6 +103,11 @@ def evaluate_city(entry: dict, with_sensitivity: bool = True) -> dict:
     refs = reference_masks(cfg, gdf)
     area = gdf["cell_area_km2"]
     preds = {"base": gdf["in_metro"].astype(bool)}
+    if "in_metro_core" in gdf.columns:
+        preds["core"] = gdf["in_metro_core"].astype(bool)
+    if "tt_cbd_min" in gdf.columns:
+        for cut in (45, 60):
+            preds[f"extent_{cut}min"] = gdf["in_metro"].astype(bool) & gdf["tt_cbd_min"].le(cut).fillna(False)
     sens = None
     if with_sensitivity:
         masks, sens = sensitivity.threshold_sensitivity(cfg, gdf)
@@ -115,6 +123,10 @@ def evaluate_city(entry: dict, with_sensitivity: bool = True) -> dict:
         "feature_fingerprint": gdf.attrs.get("feature_fingerprint"),
         "metro_cells": int(metro.sum()), "metro_h3_km2": float(area[metro].sum()),
         "metro_population": round(float(gdf.loc[metro, "population"].sum())),
+        "core_cells": int(preds["core"].sum()) if "core" in preds else None,
+        "core_h3_km2": float(area[preds["core"]].sum()) if "core" in preds else None,
+        "core_population": round(float(gdf.loc[preds["core"], "population"].sum())) if "core" in preds else None,
+        "reach": traveltime.reach_summary(cfg, gdf),
         "reference_km2": {r: float(area[m].sum()) for r, m in refs.items()},
         "mean_built_frac_in_metro": float(gdf.loc[metro, "ghs_built_frac"].mean()) if metro.any() else None,
         "mean_built_frac_outside_metro": float(gdf.loc[~metro, "ghs_built_frac"].mean()) if (~metro).any() else None,
@@ -122,7 +134,8 @@ def evaluate_city(entry: dict, with_sensitivity: bool = True) -> dict:
     }
 
 
-def calibrate(cohort: dict, poi_grid, road_grid, reference: str = "smod_cbd") -> dict:
+def calibrate(cohort: dict, poi_grid, road_grid, reference: str = "smod_cbd",
+              tier: str = "extent") -> dict:
     names = set(cohort["calibration_cities"])
     entries = [c for c in cohort["cities"] if c["name"] in names]
     prepared = [prepare(e) for e in entries]
@@ -131,14 +144,20 @@ def calibrate(cohort: dict, poi_grid, road_grid, reference: str = "smod_cbd") ->
         for road in road_grid:
             ious = {}
             for (cfg, gdf, city), entry in zip(prepared, entries):
-                alt = merge_overrides(cfg, {"metro": {
-                    "min_poi_per_cell": poi, "min_road_km_per_cell": road,
-                    # scale the connector support bar with the main road bar
-                    "connector_min_road_km_per_cell": road / 2.0,
-                }})
+                if tier == "core":
+                    alt = merge_overrides(cfg, {"metro_core": {
+                        "min_poi_per_cell": poi, "min_road_km_per_cell": road}})
+                    column = "in_metro_core"
+                else:
+                    alt = merge_overrides(cfg, {"metro": {
+                        "min_poi_per_cell": poi, "min_road_km_per_cell": road,
+                        # scale the connector support bar with the main road bar
+                        "connector_min_road_km_per_cell": road / 2.0,
+                    }})
+                    column = "in_metro"
                 out = landvalue.delineate_metro(alt, gdf)
                 refs = reference_masks(alt, gdf)
-                m = ghsl.area_metrics(out["in_metro"], refs[reference], gdf["cell_area_km2"])
+                m = ghsl.area_metrics(out[column], refs[reference], gdf["cell_area_km2"])
                 ious[entry["name"]] = m["iou"]
             table.append({"min_poi_per_cell": poi, "min_road_km_per_cell": road,
                           "per_city_iou": ious,
@@ -154,7 +173,7 @@ def calibrate(cohort: dict, poi_grid, road_grid, reference: str = "smod_cbd") ->
             nb.loc[poi, road] = float(block.stack().mean())
     frame["neighbourhood_mean_iou"] = [
         float(nb.loc[r["min_poi_per_cell"], r["min_road_km_per_cell"]]) for _, r in frame.iterrows()]
-    return {"reference": reference, "calibration_cities": sorted(names),
+    return {"reference": reference, "tier": tier, "calibration_cities": sorted(names),
             "grid": frame.to_dict(orient="records")}
 
 
@@ -185,7 +204,9 @@ def main():
     ap.add_argument("--calibrate", action="store_true")
     ap.add_argument("--poi-grid", type=float, nargs="*", default=[2, 3, 4])
     ap.add_argument("--road-grid", type=float, nargs="*", default=[1.0, 1.5, 2.0, 2.5, 3.0, 4.0])
-    ap.add_argument("--reference", default="smod_cbd", choices=["smod_cbd", "smod_any", "built_cbd", "built_any"])
+    ap.add_argument("--reference", default=None,
+                    choices=["smod_cbd", "smod_any", "smod_dense_cbd", "smod_dense_any", "built_cbd", "built_any"])
+    ap.add_argument("--tier", default="extent", choices=["extent", "core"])
     ap.add_argument("--no-sensitivity", action="store_true")
     ap.add_argument("--output-json", type=Path)
     ap.add_argument("--output-md", type=Path)
@@ -197,7 +218,8 @@ def main():
         c["role"] = "calibration" if c["name"] in calibration else "held-out"
 
     if args.calibrate:
-        result = calibrate(cohort, args.poi_grid, args.road_grid, args.reference)
+        reference = args.reference or ("smod_dense_cbd" if args.tier == "core" else "smod_cbd")
+        result = calibrate(cohort, args.poi_grid, args.road_grid, reference, tier=args.tier)
         frame = pd.DataFrame(result["grid"]).sort_values("neighbourhood_mean_iou", ascending=False)
         print(frame[["min_poi_per_cell", "min_road_km_per_cell", "mean_iou", "min_iou",
                      "neighbourhood_mean_iou"]].to_string(index=False))
@@ -232,6 +254,15 @@ def main():
                 "macro_precision_smod_cbd": float(pd.Series([r["scores"]["base"]["smod_cbd"]["precision"] for r in rows]).mean()),
                 "macro_recall_smod_cbd": float(pd.Series([r["scores"]["base"]["smod_cbd"]["recall"] for r in rows]).mean()),
                 "macro_iou_built_cbd": float(pd.Series([r["scores"]["base"]["built_cbd"]["iou"] for r in rows]).mean()),
+                "macro_iou_core_smod_dense_cbd": float(pd.Series(
+                    [r["scores"]["core"]["smod_dense_cbd"]["iou"] for r in rows if "core" in r["scores"]]).mean())
+                if all("core" in r["scores"] for r in rows) else None,
+                "macro_precision_core_smod_dense_cbd": float(pd.Series(
+                    [r["scores"]["core"]["smod_dense_cbd"]["precision"] for r in rows if "core" in r["scores"]]).mean())
+                if all("core" in r["scores"] for r in rows) else None,
+                "macro_recall_core_smod_dense_cbd": float(pd.Series(
+                    [r["scores"]["core"]["smod_dense_cbd"]["recall"] for r in rows if "core" in r["scores"]]).mean())
+                if all("core" in r["scores"] for r in rows) else None,
             }
     print(json.dumps(summary, indent=2))
     if args.output_json:

@@ -80,6 +80,19 @@ def main():
             "built_iou": built.get("iou"),
             "mean_built_frac_in_metro": (v or {}).get("mean_built_frac_in_metro"),
             "mean_built_frac_outside_metro": (v or {}).get("mean_built_frac_outside_metro"),
+            "core_km2": m.get("core_km2"), "core_population": m.get("core_population"),
+            "n_core": m.get("n_core"),
+            "core_precision": (v or {}).get("scores", {}).get("core", {}).get("smod_dense_cbd", {}).get("precision"),
+            "core_recall": (v or {}).get("scores", {}).get("core", {}).get("smod_dense_cbd", {}).get("recall"),
+            "core_iou": (v or {}).get("scores", {}).get("core", {}).get("smod_dense_cbd", {}).get("iou"),
+            "smod_dense_ref_km2": (v or {}).get("reference_km2", {}).get("smod_dense_cbd"),
+            "extent_iou_smod_dense": base.get("smod_dense_cbd", {}).get("iou"),
+            "reach45_km2": ((m.get("travel_time") or {}).get("reach", {}).get("45") or {}).get("km2"),
+            "reach45_population": ((m.get("travel_time") or {}).get("reach", {}).get("45") or {}).get("population"),
+            "reach60_km2": ((m.get("travel_time") or {}).get("reach", {}).get("60") or {}).get("km2"),
+            "reach60_population": ((m.get("travel_time") or {}).get("reach", {}).get("60") or {}).get("population"),
+            "tt_extent_median_min": (m.get("travel_time") or {}).get("extent_median_min"),
+            "tt_extent_p90_min": (m.get("travel_time") or {}).get("extent_p90_min"),
             "road_length_inflation": (m.get("provenance") or {}).get("road_length_inflation"),
             "poi_identity": (m.get("provenance") or {}).get("poi_identity"),
             "feature_fingerprint": (m.get("provenance") or {}).get("feature_fingerprint"),
@@ -87,11 +100,12 @@ def main():
         })
 
     thresholds = (manifest["cities"][0].get("provenance") or {}).get("metro_thresholds")
+    core_thresholds = (manifest["cities"][0].get("provenance") or {}).get("core_thresholds")
     tables = {
         "generated_on": date.today().isoformat(),
         "cohort": {"n": len(rows), "calibration_cities": sorted(calib),
                    "h3_resolution": cohort.get("h3_resolution"), "study_buffer_km": cohort.get("study_buffer_km")},
-        "thresholds": thresholds,
+        "thresholds": thresholds, "core_thresholds": core_thresholds,
         "feature_version": (manifest["cities"][0].get("provenance") or {}).get("feature_version"),
         "validation_summary": validation.get("summary", {}),
         "calibration": None if not calibration else {
@@ -133,14 +147,32 @@ def main():
                   f"{fmt(r['smod_precision'], 2)} | {fmt(r['smod_recall'], 2)} | {fmt(r['smod_iou'], 2)} | "
                   f"{fmt(r['smod_core_iou'], 2)} | {fmt(r['smod_env_iou'], 2)} | {fmt(r['built_iou'], 2)} | "
                   f"{fmt(r['mean_built_frac_in_metro'], 3)} / {fmt(r['mean_built_frac_outside_metro'], 3)} |")
+    md.append("\nTable 3. Two tiers and road-based reach. Core = tier 1 (stricter bars, urban-centre density floor, "
+              "no land connectors) scored against GHS-SMOD class ≥ 23 (semi-dense cluster and denser), CBD-connected. "
+              "≤45 / ≤60 min = extent area and population within that free-flow road travel time of the CBD "
+              "(class speeds, no congestion; a lower bound on door-to-door time).\n")
+    md.append("| City | Extent km² | Core km² | Core pop. | Core P | Core R | Core IoU (SMOD≥23) | Extent ≤45 min km² (pop.) | Extent ≤60 min km² (pop.) | Extent median / p90 min |")
+    md.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for r in rows:
+        md.append(f"| {r['name']} | {fmt(r['metro_km2'], 1)} | {fmt(r['core_km2'], 1)} | {fmt(r['core_population'], 0)} | "
+                  f"{fmt(r['core_precision'], 2)} | {fmt(r['core_recall'], 2)} | {fmt(r['core_iou'], 2)} | "
+                  f"{fmt(r['reach45_km2'], 1)} ({fmt(r['reach45_population'], 0)}) | "
+                  f"{fmt(r['reach60_km2'], 1)} ({fmt(r['reach60_population'], 0)}) | "
+                  f"{fmt(r['tt_extent_median_min'], 0)} / {fmt(r['tt_extent_p90_min'], 0)} |")
     vs = tables["validation_summary"]
     if vs:
         md.append("\nMacro averages: " + "; ".join(
-            f"{role}: n={s['n']}, SMOD-CBD IoU {s['macro_iou_smod_cbd']:.2f} "
+            f"{role}: n={s['n']}, extent SMOD-CBD IoU {s['macro_iou_smod_cbd']:.2f} "
             f"(P {s['macro_precision_smod_cbd']:.2f}, R {s['macro_recall_smod_cbd']:.2f}), "
-            f"Built-CBD IoU {s['macro_iou_built_cbd']:.2f}" for role, s in vs.items()) + ".\n")
+            f"Built-CBD IoU {s['macro_iou_built_cbd']:.2f}"
+            + (f", core SMOD≥23 IoU {s['macro_iou_core_smod_dense_cbd']:.2f} "
+               f"(P {s['macro_precision_core_smod_dense_cbd']:.2f}, R {s['macro_recall_core_smod_dense_cbd']:.2f})"
+               if s.get('macro_iou_core_smod_dense_cbd') is not None else "")
+            for role, s in vs.items()) + ".\n")
     if thresholds:
-        md.append("Thresholds (frozen): " + ", ".join(f"{k}={v}" for k, v in thresholds.items()) + "\n")
+        md.append("Extent thresholds (frozen): " + ", ".join(f"{k}={v}" for k, v in thresholds.items()) + "\n")
+    if core_thresholds:
+        md.append("Core thresholds (frozen): " + ", ".join(f"{k}={v}" for k, v in core_thresholds.items()) + "\n")
     (OUT / "paper_tables.md").write_text("\n".join(md))
     print("\n".join(md))
 

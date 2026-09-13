@@ -34,7 +34,7 @@ AMBER = colors.HexColor("#d59b2d")
 
 MARGIN = 51
 HEADER = "METRO-MAPPING  |  EXTENDED ABSTRACT"
-RUNNING = "Yu (2026)  |  Metro-Mapping v0.2"
+RUNNING = "Yu (2026)  |  Metro-Mapping v0.3"
 
 S = {
     "eyebrow": ParagraphStyle("eyebrow", fontName="Helvetica", fontSize=8.3,
@@ -200,6 +200,22 @@ def _load_tables() -> dict:
 ROLE = {"held-out": "held", "calibration": "calib"}
 
 
+def _balance_sentence(held: dict) -> str:
+    p, r = held.get("macro_precision_smod_cbd"), held.get("macro_recall_smod_cbd")
+    if p is None or r is None:
+        return ""
+    if p - r > 0.15:
+        return ("Precision leads recall against SMOD-CBD, so with the density floor the extent is "
+                "conservative relative to the Degree of Urbanisation urban-cluster extent: what it "
+                "selects is almost always urban-cluster land, and the peri-urban class-21 land it "
+                "omits is the low-density fringe that the floor is designed to exclude.")
+    if r - p > 0.15:
+        return ("Recall leads precision against SMOD-CBD, so the extent over-reaches the "
+                "urban-cluster extent and the per-city precision column identifies where.")
+    return ("Precision and recall against SMOD-CBD are balanced, so the extent neither systematically "
+            "over- nor under-reaches the Degree of Urbanisation urban-cluster extent.")
+
+
 def _n(x, nd=1, suffix=""):
     return "n/a" if x is None else f"{x:,.{nd}f}{suffix}"
 
@@ -209,6 +225,7 @@ def story(width: float):
     cities = {c["name"]: c for c in T["cities"]}
     C = lambda name, key: cities[name][key]
     th = T["thresholds"] or {}
+    core_th = T.get("core_thresholds") or {}
     vs = T.get("validation_summary", {})
     held = vs.get("held-out", {})
     cal = vs.get("calibration", {})
@@ -225,11 +242,11 @@ def story(width: float):
     f.append(P("METRO-MAPPING / EXTENDED ABSTRACT", "eyebrow"))
     f.append(P("Open-data delineation of CBD-connected built-up activity "
                "footprints for Philippine cities", "title"))
-    f.append(P("A reproducible H3 workflow with physical road length, distinct OSM "
-               "establishments, WorldPop population, calibrated-and-frozen thresholds, "
-               "and held-out validation against GHSL", "subtitle"))
+    f.append(P("A dense core inside a settled extent, with a WorldPop density floor, "
+               "road travel time as the functional layer, calibrated-and-frozen "
+               "thresholds, and held-out validation against GHSL", "subtitle"))
     f.append(P("Andrew Yu", "author"))
-    f.append(P(f"Metro-Mapping project | Version 0.2 | {T['generated_on']} | "
+    f.append(P(f"Metro-Mapping project | Version 0.3 | {T['generated_on']} | "
                + link("https://github.com/andrewnyu/metro-mapping",
                       "github.com/andrewnyu/metro-mapping"), "meta"))
     f.append(amber_rule(width))
@@ -302,8 +319,11 @@ def story(width: float):
         "density rule, namely physical rather than directed road length and distinct rather than "
         "category-row establishments; (iii) a calibrate-on-declared-cities, freeze, then "
         "score-held-out-cities protocol against GHSL references that were never inputs; and (iv) "
-        "a stable-core / sensitivity-fringe representation of every footprint. The workflow is "
-        "open Python with fingerprinted caches and exports compact GeoJSON for browser inspection."))
+        "a stable-core / sensitivity-fringe representation of every footprint; and (v) a two-tier "
+        "product (dense core inside a settled extent) with a WorldPop density floor on road-only cells "
+        "and a road travel-time layer as the functional proxy suited to road-based Philippine commuting. "
+        "The workflow is open Python with fingerprinted caches and exports compact GeoJSON for browser "
+        "inspection."))
 
     # ---- Section 2 related work
     f.append(P("2. Related work", "h1"))
@@ -333,6 +353,9 @@ def story(width: float):
         ["CBD seed", "Maximum of a two-ring smoothed score (80% ranked road density, 20% ranked POI density) restricted to the core-city boundary."],
         ["Urban bar", f"&gt;= {th.get('min_poi_per_cell')} distinct establishments; or &gt;= {th.get('min_road_km_per_cell')} km physical road with establishment access &gt;= {th.get('min_establishment_access_for_road_cell')}; or membership in a population urban centre (&gt;= 1,500 persons/km<super>2</super>, &gt;= 50,000 people; an H3 adaptation of DEGURBA)."],
         ["Metro component", f"Urban cells connected to the CBD on the H3 graph; water gaps of up to {th.get('bridge_gap')} rings may be bridged; supported land connectors (&gt;= {th.get('connector_min_road_km_per_cell')} km road, access &gt;= {th.get('connector_min_establishment_access')}) may attach clusters of &gt;= {th.get('connector_min_component_cells')} cells and stay separately flagged."],
+        ["Density floor", f"A road-only cell must also reach {th.get('min_pop_density_for_road_cell')} persons/km<super>2</super> (WorldPop; the DEGURBA urban-cluster floor), so highway ribbons and farmland road grids do not qualify on geometry alone."],
+        ["Core tier", f"Same rule shape inside the extent with a {core_th.get('min_pop_density_for_road_cell')} persons/km<super>2</super> floor on road-only cells and no land connectors; POI/road bars calibrated against GHS-SMOD class &gt;= 23."],
+        ["Travel time", "Inbound road travel time to the CBD on the directed OSM drive network at free-flow class speeds; cells without a node walk to the nearest reachable node. Reported as reach summaries (30/45/60 min); an optional cut is available but off."],
         ["Robustness", "Nine-run ensemble (POI bar &plusmn;1, road bar &plusmn;0.5 km): stable core = intersection, envelope = union, fringe = envelope minus core."],
         ["Denominators", "Declared PSA 2013 land areas; the OSM polygon (which can include water) is reported separately, as are area outside the boundary and administrative land excluded."],
     ], [95, width - 95]))
@@ -407,10 +430,7 @@ def story(width: float):
         f"SMOD-CBD (precision {_n(held.get('macro_precision_smod_cbd'), 2)}, recall "
         f"{_n(held.get('macro_recall_smod_cbd'), 2)}) and {_n(held.get('macro_iou_built_cbd'), 2)} against "
         f"Built-CBD; calibration cities (n={cal.get('n')}): {_n(cal.get('macro_iou_smod_cbd'), 2)} and "
-        f"{_n(cal.get('macro_iou_built_cbd'), 2)}. Precision and recall against SMOD-CBD are balanced, so "
-        "the calibrated footprint neither systematically over- nor under-reaches the Degree of "
-        "Urbanisation urban-cluster extent; the weakest rows (San Carlos, Tagum, Bacolod) are recall- or "
-        "precision-limited individually and are reported as such. The Built-CBD reference is a "
+        f"{_n(cal.get('macro_iou_built_cbd'), 2)}. " + _balance_sentence(held) + " The Built-CBD reference is a "
         "dense-core comparison: a 10% built-up fraction per 0.8&nbsp;km<super>2</super> hexagon is reached "
         "only by the most built cells, so in every city the reference is a fraction of the footprint, its IoU "
         "is low by construction, and its recall is 1.00. The cutoff-free contrast is more informative: mean built-up fraction "
@@ -419,6 +439,41 @@ def story(width: float):
         f"{min(c['mean_built_frac_outside_metro'] for c in T['cities']):.3f}-"
         f"{max(c['mean_built_frac_outside_metro'] for c in T['cities']):.3f} outside it. Per-city rows "
         "matter more than the averages; a large city cannot hide a weak small one."))
+
+    # ---- Table 3: tiers and reach
+    f.append(P("<b>Table 3.</b> Two tiers and road-based reach. Core = tier 1 (stricter bars, urban-centre "
+               "density floor, no land connectors) scored against GHS-SMOD class &gt;= 23, CBD-connected. "
+               "&lt;=45 / &lt;=60 min = extent area and population within that free-flow road travel time of "
+               "the CBD (class speeds, no congestion, no ferries: a lower bound on door-to-door time).", "cap"))
+    rows = [["City", "Extent km<super>2</super>", "Core km<super>2</super>", "Core pop.", "Core P", "Core R",
+             "Core IoU", "&lt;=45 min km<super>2</super> (pop.)", "&lt;=60 min km<super>2</super> (pop.)", "Median / p90 min"]]
+    for c in T["cities"]:
+        rows.append([c["name"], _n(c["metro_km2"], 1), _n(c["core_km2"], 1), _n(c["core_population"], 0),
+                     _n(c["core_precision"], 2), _n(c["core_recall"], 2), _n(c["core_iou"], 2),
+                     f"{_n(c['reach45_km2'], 0)} ({_n(c['reach45_population'], 0)})",
+                     f"{_n(c['reach60_km2'], 0)} ({_n(c['reach60_population'], 0)})",
+                     f"{_n(c['tt_extent_median_min'], 0)} / {_n(c['tt_extent_p90_min'], 0)}"])
+    rest3 = width - 92
+    f.append(grid_table(rows, [92] + [rest3 * w for w in (0.09, 0.09, 0.11, 0.08, 0.08, 0.09, 0.17, 0.17, 0.12)],
+                        numeric_from=1))
+    f.append(Spacer(1, 8))
+    core_share = [c["core_km2"] / c["metro_km2"] for c in T["cities"] if c.get("core_km2") and c.get("metro_km2")]
+    core_pop_share = [c["core_population"] / c["metro_population"] for c in T["cities"]
+                      if c.get("core_population") and c.get("metro_population")]
+    r60 = [c["reach60_km2"] / c["metro_km2"] for c in T["cities"] if c.get("reach60_km2") is not None and c.get("metro_km2")]
+    f.append(P(
+        "The two tiers answer the objection that a settled extent adds area faster than people. The core "
+        f"covers {100 * min(core_share):.0f}-{100 * max(core_share):.0f}% of each extent's area but "
+        f"{100 * min(core_pop_share):.0f}-{100 * max(core_pop_share):.0f}% of its population; it is the "
+        "dense, CBD-connected settlement, and its agreement with the semi-dense-and-denser SMOD classes is "
+        f"{_n(held.get('macro_iou_core_smod_dense_cbd'), 2)} macro IoU on the held-out cities (precision "
+        f"{_n(held.get('macro_precision_core_smod_dense_cbd'), 2)}, recall {_n(held.get('macro_recall_core_smod_dense_cbd'), 2)}). "
+        "Road travel time is the functional layer appropriate to the Philippines, where commuting is by "
+        "jeepney, van and bus on the mapped road network rather than by rail: within 60 free-flow minutes "
+        f"of the CBD lies {100 * min(r60):.0f}-{100 * max(r60):.0f}% of each extent's area. Both the density "
+        f"floor ({th.get('min_pop_density_for_road_cell')} persons/km<super>2</super>, the DEGURBA cluster "
+        f"value) and the core floor ({core_th.get('min_pop_density_for_road_cell')}, the urban-centre value) "
+        "are declared constants, not tuned."))
 
     # ---- Figures
     fig_a = FIG_DIR / "puerto_princesa_city_satellite_overlay.png"
@@ -461,8 +516,11 @@ def story(width: float):
         "counts are exported); OSM boundaries may include water; Surigao uses a proxy circle.",
         "<b>Functional interpretation.</b> Density and establishments do not measure commuting. "
         "Travel-time and flow evidence are required before any functional-urban-area claim.",
-        "<b>Scope.</b> Cell-level land valuation and transit-accessibility analyses are outside this "
-        "work; the repository's price model is an unrelated experiment and is not reported here.",
+        "<b>Travel-time proxy.</b> Free-flow class speeds on drivable OSM roads ignore congestion, "
+        "waiting, transfers and ferries; jeepney and van routes are not used. Reach figures are lower "
+        "bounds on door-to-door time and are not commuting flows.",
+        "<b>Scope.</b> Cell-level land valuation is outside this work; the repository's price model is "
+        "an unrelated experiment and is not reported here.",
     ]:
         f.append(Paragraph(text, S["bullet"], bulletText="-"))
     f.append(Spacer(1, 5))
@@ -481,7 +539,7 @@ def story(width: float):
     f.append(callout(
         "Suggested citation",
         "Yu, A. (2026). Open-data delineation of CBD-connected built-up activity footprints for "
-        "Philippine cities. Metro-Mapping extended abstract, version 0.2. "
+        "Philippine cities. Metro-Mapping extended abstract, version 0.3. "
         + link("https://github.com/andrewnyu/metro-mapping"), width - 28))
 
     # ---- References
@@ -549,7 +607,7 @@ def main():
         title="Open-data delineation of CBD-connected built-up activity "
               "footprints for Philippine cities",
         author="Andrew Yu",
-        subject="Metro-Mapping extended abstract, version 0.2",
+        subject="Metro-Mapping extended abstract, version 0.3",
     )
     width = A4[0] - 2 * MARGIN
     frame = Frame(MARGIN, 46, width, A4[1] - 50 - 46, id="body",

@@ -21,25 +21,31 @@
     <article><span>1</span><h2>Divide the region</h2><p>The city boundary and a
       12 km surrounding area are divided into H3 hexagons. Water cells are
       removed.</p></article>
-    <article><span>2</span><h2>Identify urban cells</h2><p>A cell qualifies when
-      it holds at least 3 distinct OpenStreetMap establishments, or at least
-      1 km of physical road backed by nearby establishments, or belongs to a
-      WorldPop high-density centre of at least 50,000 people. The road bar was
-      calibrated on five cities against the GHS-SMOD grid and then frozen.</p></article>
-    <article><span>3</span><h2>Connect the metro</h2><p>The result keeps the urban
-      cells connected to the detected city centre. Short water crossings can
-      be bridged, while ordinary rural gaps remain outside.</p></article>
+    <article><span>2</span><h2>Identify urban cells</h2><p>A cell enters the
+      <strong>extent</strong> when it holds at least 3 distinct OpenStreetMap
+      establishments, or at least 0.75 km of physical road backed by nearby
+      establishments and a WorldPop density of 300 people per km², or belongs
+      to a high-density centre of at least 50,000 people. The <strong>core</strong>
+      applies the same rule inside the extent with a 1,500 per km² floor.
+      Bars were calibrated on five cities against the GHS-SMOD grid, then frozen.</p></article>
+    <article><span>3</span><h2>Connect and time</h2><p>Both tiers keep the urban
+      cells connected to the detected city centre; short water crossings can be
+      bridged, ordinary rural gaps stay outside. Because Philippine commuting
+      runs on roads, every cell also gets its free-flow road travel time to the
+      centre, shown as 45- and 60-minute reach.</p></article>
   </section>
 
   <section class="evidence">
-    <div><strong>3.5%</strong><span>Puerto Princesa footprint / PSA land area</span></div>
-    <div><strong>480%</strong><span>Iloilo footprint / PSA land area</span></div>
-    <div><strong>0.49</strong><span>Held-out IoU vs GHS-SMOD urban extent (12 cities)</span></div>
+    <div><strong>2.4%</strong><span>Puerto Princesa extent / PSA land area</span></div>
+    <div><strong>334%</strong><span>Iloilo extent / PSA land area</span></div>
+    <div><strong>0.56</strong><span>Held-out core IoU vs GHS-SMOD dense classes (12 cities)</span></div>
   </section>
 
   <section class="copy">
     <h2>How to read the map</h2>
-    <p>The boundary is an exploratory built-up activity footprint. It is useful
+    <p>The red dashed line is the settled extent and the solid dark line is the
+      dense core; the core holds most of the population on a fraction of the
+      area. Both are exploratory built-up activity footprints, useful
       for comparing the urban extent with administrative limits, but it is not
       yet a commuting-based official metropolitan boundary. Area ratios use
       declared PSA land areas rather than the OpenStreetMap polygon, and every

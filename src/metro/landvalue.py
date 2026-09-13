@@ -13,9 +13,11 @@ This is deliberately interpretable. To go supervised later, keep these same
 columns as features and fit e.g. gradient boosting on real ₱/m² labels —
 the feature table and app don't change.
 
-METRO DELINEATION
------------------
-Kept deliberately separate from the (relative) land-value score. A cell is
+METRO DELINEATION (two tiers)
+------------------------------
+Tier 2, the EXTENT, is the CBD-connected built-up activity footprint. Tier 1,
+the CORE, applies the same rule shape with stricter bars inside the extent.
+Both are kept separate from the (relative) land-value score. A cell is
 "urban" by an ABSOLUTE bar — it has at least `min_poi_per_cell` establishments
 or a dense road grid with enough nearby establishment gravity — judged on its
 own terms, not by percentile rank within the city. The metro footprint = the
@@ -163,30 +165,17 @@ def delineate_metro(cfg: Config, gdf):
         + bw["road_density"] * _positive_rank01(gdf["road_density_km"])
     ).values
 
-    # Absolute urban criterion: enough establishments OR a dense-enough road
-    # grid with nearby activity. The access guard prevents rural through-roads
-    # in very large administrative cities from ballooning the metro footprint.
-    min_poi = float(m.get("min_poi_per_cell", 3))
-    min_road = float(m.get("min_road_km_per_cell", 4.0))
-    min_road_access = float(m.get("min_establishment_access_for_road_cell", 0))
-    poi_urban = gdf["poi_count"] >= min_poi
-    road_urban = gdf["road_density_km"] >= min_road
-    if min_road_access > 0:
-        road_urban &= gdf["establishment_access"] >= min_road_access
-    gdf["osm_urban"] = (poi_urban | road_urban).values
-    population_urban = pd.Series(False, index=gdf.index)
-    if cfg.get("population", {}).get("enabled", False) and "is_urban_centre" in gdf:
-        population_urban = gdf["is_urban_centre"].fillna(False).astype(bool)
-    # Only calibrated radiance can corroborate a dense road cell. No default
-    # threshold is assumed: the supplied raster must be calibrated first.
-    lights_urban = pd.Series(False, index=gdf.index)
-    ntl_bar = m.get("min_calibrated_ntl_for_road_cell")
-    if (cfg.get("nightlights", {}).get("enabled", False)
-            and ntl_bar is not None and "ntl" in gdf
-            and gdf.attrs.get("ntl_source", "").startswith("calibrated:")):
-        lights_urban = (gdf["ntl"] >= float(ntl_bar)) & (gdf["road_density_km"] >= min_road)
+    # Tier 2 (extent): absolute urban criterion.
+    osm_urban, population_urban, lights_urban = _eligibility(cfg, m, gdf)
+    gdf["osm_urban"] = osm_urban.values
     gdf["ntl_urban"] = lights_urban.values
-    gdf["is_urban"] = (gdf["osm_urban"] | population_urban | lights_urban).values
+    is_urban = osm_urban | population_urban | lights_urban
+    # Optional functional cut: cells beyond the road travel-time budget to the
+    # CBD are not part of the extent, whatever their morphology.
+    max_tt = m.get("max_travel_time_min")
+    if max_tt is not None and "tt_cbd_min" in gdf.columns:
+        is_urban &= gdf["tt_cbd_min"].le(float(max_tt)).fillna(False)
+    gdf["is_urban"] = is_urban.values
 
     # Seed = downtown cell (or nearest urban cell to it).
     cbd_lat, cbd_lng = gdf.attrs.get("cbd", (gdf.lat.mean(), gdf.lng.mean()))
@@ -208,7 +197,60 @@ def delineate_metro(cfg: Config, gdf):
     gdf.attrs["metro_cell_count"] = len(metro_cells)
     gdf.attrs["urban_cell_count"] = len(urban)
     gdf.attrs["connector_cell_count"] = len(connector_cells)
+
+    # Tier 1 (core): the same rule shape with stricter bars, restricted to the
+    # extent, grown from the same seed with water bridging but no land
+    # connectors. Always a subset of the extent.
+    core_cfg = dict(m)
+    core_cfg.update(cfg.get("metro_core", {}) or {})
+    core_osm, core_pop, core_lights = _eligibility(cfg, core_cfg, gdf)
+    core_eligible = (core_osm | core_pop | core_lights) & gdf["in_metro"]
+    gdf["is_urban_core"] = core_eligible.values
+    core_allowed = set(gdf.index[core_eligible])
+    core_seed = seed
+    if core_seed not in core_allowed and core_allowed:
+        core_seed = min(core_allowed, key=lambda cell: (gdf.at[cell, "dist_cbd_km"], cell))
+    core_bridge = int(core_cfg.get("bridge_gap", bridge))
+    core_cells = (_connected_component(core_seed, core_allowed, bridge=core_bridge, land=land)
+                  if core_allowed else set())
+    gdf["in_metro_core"] = gdf.index.isin(core_cells)
+    gdf.attrs["core_cell_count"] = len(core_cells)
     return gdf
+
+
+def _eligibility(cfg, m, gdf):
+    """OSM, population and lights eligibility under threshold set `m`.
+
+    Road-only cells need three things: enough physical road, nearby
+    establishment gravity, and (when population is enabled) a WorldPop density
+    floor. The floor keeps highway ribbons and barangay road grids in rice land
+    from qualifying on road geometry alone, which matters for the Philippines
+    where commuting corridors run through low-density farmland.
+    """
+    min_poi = float(m.get("min_poi_per_cell", 3))
+    min_road = float(m.get("min_road_km_per_cell", 4.0))
+    min_road_access = float(m.get("min_establishment_access_for_road_cell", 0))
+    min_density = float(m.get("min_pop_density_for_road_cell", 0) or 0)
+    population_enabled = bool(cfg.get("population", {}).get("enabled", False))
+    poi_urban = gdf["poi_count"] >= min_poi
+    road_urban = gdf["road_density_km"] >= min_road
+    if min_road_access > 0:
+        road_urban &= gdf["establishment_access"] >= min_road_access
+    if min_density > 0 and population_enabled and "pop_density_km2" in gdf.columns:
+        road_urban &= gdf["pop_density_km2"].fillna(0) >= min_density
+    osm_urban = poi_urban | road_urban
+    population_urban = pd.Series(False, index=gdf.index)
+    if population_enabled and "is_urban_centre" in gdf:
+        population_urban = gdf["is_urban_centre"].fillna(False).astype(bool)
+    # Only calibrated radiance can corroborate a dense road cell. No default
+    # threshold is assumed: the supplied raster must be calibrated first.
+    lights_urban = pd.Series(False, index=gdf.index)
+    ntl_bar = m.get("min_calibrated_ntl_for_road_cell")
+    if (cfg.get("nightlights", {}).get("enabled", False)
+            and ntl_bar is not None and "ntl" in gdf
+            and gdf.attrs.get("ntl_source", "").startswith("calibrated:")):
+        lights_urban = (gdf["ntl"] >= float(ntl_bar)) & (gdf["road_density_km"] >= min_road)
+    return osm_urban, population_urban, lights_urban
 
 
 def _connector_cells(gdf, urban: set[str], metro_cells: set[str],

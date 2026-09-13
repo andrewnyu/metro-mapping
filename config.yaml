@@ -285,11 +285,22 @@ metro:
   # edge length, which double-counted two-way streets (~1.9-2.0x).
   # Calibrated 2026-09-13 on the five calibration cities in
   # reference_data/paper_cohort.json against GHS-SMOD 2020 (class >= 21,
-  # CBD-connected): mean IoU is flat (0.55) for road bars of 0.5-1.25 km and
-  # falls monotonically above 1.5 km; the POI bar changes IoU by < 0.01.
-  # 1.0 km is the centre of that plateau. Held-out cities were not used.
-  min_poi_per_cell: 3       # >= this many distinct establishments in the cell -> urban
-  min_road_km_per_cell: 1.0 # OR >= this many physical road km in the cell -> urban
+  # CBD-connected) WITH the density floor below active: mean IoU is flat
+  # (0.52-0.51) for road bars of 0.5-1.0 km and falls above 1.25 km; the POI
+  # bar changes IoU by < 0.01. 0.75 km is the centre of that plateau. Held-out
+  # cities were not used. (Without the floor the plateau was 0.5-1.25 km and
+  # 1.0 km was frozen; the floor was added on domain grounds, not on scores.)
+  min_poi_per_cell: 3        # >= this many distinct establishments in the cell -> urban
+  min_road_km_per_cell: 0.75 # OR >= this many physical road km in the cell -> urban
+  # Road-only cells must also reach this WorldPop density (persons/km²). The
+  # value is the DEGURBA urban-cluster floor (300), a declared constant that
+  # was not tuned. It stops highway ribbons and barangay road grids in
+  # farmland from qualifying on road geometry alone. Skipped when population
+  # is disabled.
+  min_pop_density_for_road_cell: 300
+  # Optional functional cut (minutes of road travel time to the CBD). null =
+  # report reach summaries only; set e.g. 60 to drop cells beyond one hour.
+  max_travel_time_min: null
   # Step used by the nine-run sensitivity grid (road bar +/- one step).
   sensitivity_road_step_km: 0.5
   # Road-only cells also need nearby establishment gravity before they count
@@ -309,12 +320,49 @@ metro:
   # separate from urban cells so the web app can highlight/audit them.
   connector_gap: 2
   connector_min_component_cells: 12
-  connector_min_road_km_per_cell: 0.5   # physical km; scaled with the main bar
+  connector_min_road_km_per_cell: 0.4   # physical km; about half the main bar
   connector_min_establishment_access: 3.0
   # Relative built-up score kept only as a display/colour metric in the web app.
   builtup_weights:
     poi_density:  0.5
     road_density: 0.5
+
+# --- Tier 1: dense core -------------------------------------------------
+# Same rule shape as `metro`, stricter bars, restricted to the extent, grown
+# from the same seed with water bridging but no land connectors. Calibrated
+# against GHS-SMOD class >= 23 (semi-dense cluster and denser) on the same
+# five calibration cities; the density floor is the DEGURBA urban-centre value.
+# Calibration 2026-09-13 (five calibration cities, SMOD >= 23 CBD-connected):
+# mean IoU is 0.66-0.68 for every POI bar in 3-8 and road bar in 0.5-3.0 km,
+# i.e. the density floor and urban-centre membership define the core and the
+# bars are immaterial. Frozen at the extent's POI bar and 1.0 km.
+metro_core:
+  min_poi_per_cell: 3
+  min_road_km_per_cell: 1.0
+  min_pop_density_for_road_cell: 1500
+  connector_gap: 0
+
+# --- Road travel time to the CBD (functional layer) --------------------
+# Free-flow class speeds on the OSM drivable network; Philippine commuting is
+# road-based (jeepney, van, bus, tricycle), so this is the honest commute proxy
+# where no origin-destination data exist. It ignores congestion, waiting and
+# ferries, and should be read as a lower bound on door-to-door time.
+travel_time:
+  enabled: true
+  speeds_kph:
+    motorway: 70
+    trunk: 50
+    primary: 40
+    secondary: 35
+    tertiary: 30
+    unclassified: 25
+    residential: 20
+    living_street: 15
+    service: 15
+  default_kph: 25
+  walk_kph: 4.5
+  max_walk_km: 3.0
+  reach_cutoffs_min: [30, 45, 60]
 
 # --- Gridded population + Degree of Urbanisation -----------------------
 # WorldPop 100m constrained counts (~9.5 MB for PHL, downloaded once). Gives an
@@ -367,6 +415,8 @@ validation:
     # centroid, >= 21 (suburban/peri-urban cluster or denser), restricted to the
     # component connected to the detected CBD with the same lattice rule.
     smod_min_class: 21
+    # Core-tier reference: semi-dense urban cluster and denser.
+    smod_core_min_class: 23
     # Secondary reference: GHS-BUILT-S 2020 built-up surface fraction per cell.
     builtup_fraction_min: 0.10
 

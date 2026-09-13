@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import geopandas as gpd  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from metro import grid, landvalue, mapviz, pipeline, sensitivity  # noqa: E402
+from metro import grid, landvalue, mapviz, pipeline, sensitivity, traveltime  # noqa: E402
 from metro.config import REPO_ROOT, load_config, normalise_osm_id, fallback_osm_id  # noqa: E402
 
 WEBAPP_DATA = Path(__file__).resolve().parents[1] / "webapp" / "data"
@@ -48,6 +48,7 @@ METRICS = [
     {"key": "road_density", "label": "Road density", "prop": "rdk", "log": False, "reverse": False},
     {"key": "dist_cbd", "label": "Distance to downtown", "prop": "dcbd", "log": False, "reverse": True},
     {"key": "builtup", "label": "Built-up score", "prop": "bs", "log": False, "reverse": False},
+    {"key": "travel_time", "label": "Road travel time to downtown (min)", "prop": "tt", "log": False, "reverse": True},
 ]
 PRICE_METRIC = {
     "key": "land_price", "label": "Estimated commercial land price (PHP/sqm)",
@@ -211,6 +212,10 @@ def export_city(
     if sens_masks is not None:
         ex["sc"] = sens_masks["stable_core"].reindex(gdf.index).fillna(False).astype(int).values
         ex["se"] = sens_masks["envelope"].reindex(gdf.index).fillna(False).astype(int).values
+    ex["mc"] = gdf["in_metro_core"].astype(int).values if "in_metro_core" in gdf.columns else 0
+    if "tt_cbd_min" in gdf.columns:
+        tt = gdf["tt_cbd_min"].round(1)
+        ex["tt"] = tt.astype(object).where(tt.notna(), None).values
     ex = ex.reset_index(drop=True)
     (WEBAPP_DATA / f"{slug}_cells.geojson").write_text(ex.to_json())
 
@@ -242,9 +247,16 @@ def export_city(
         water = gpd.GeoDataFrame({"id": [], "kind": []}, geometry=[], crs="EPSG:4326")
     (WEBAPP_DATA / f"{slug}_water.geojson").write_text(water.to_json())
 
-    # --- metro polygon -------------------------------------------------
+    # --- metro polygon (extent) and core polygon ------------------------
     metro_fc = mapviz.polygon_geojson(gdf)
     (WEBAPP_DATA / f"{slug}_metro.geojson").write_text(json.dumps(metro_fc))
+    core_fc = mapviz.polygon_geojson(gdf, column="in_metro_core", name="metro_core")
+    (WEBAPP_DATA / f"{slug}_core.geojson").write_text(json.dumps(core_fc))
+    core_area = core_fc["features"][0]["properties"]["area_km2"] if core_fc["features"] else 0
+    n_core = int(gdf["in_metro_core"].sum()) if "in_metro_core" in gdf.columns else 0
+    core_population = (round(float(gdf.loc[gdf["in_metro_core"], "population"].sum()))
+                       if "population" in gdf and "in_metro_core" in gdf.columns else None)
+    reach = traveltime.reach_summary(cfg, gdf)
 
     # --- POIs ----------------------------------------------------------
     pois = city.pois
@@ -292,9 +304,12 @@ def export_city(
         "study_buffer_km": cfg["city"]["study_buffer_km"],
         "metro_thresholds": {k: cfg["metro"].get(k) for k in (
             "min_poi_per_cell", "min_road_km_per_cell",
-            "min_establishment_access_for_road_cell", "bridge_gap", "connector_gap",
+            "min_establishment_access_for_road_cell", "min_pop_density_for_road_cell",
+            "max_travel_time_min", "bridge_gap", "connector_gap",
             "connector_min_component_cells", "connector_min_road_km_per_cell",
             "connector_min_establishment_access")},
+        "core_thresholds": dict(cfg.get("metro_core", {}) or {}),
+        "travel_time_source": gdf.attrs.get("travel_time_source"),
     }
     print(f"  {place:32} land={len(gdf):>5}  metro={int(gdf['in_metro'].sum()):>4}  "
           f"water_excl={gdf.attrs.get('n_water_excluded', 0):>4}")
@@ -306,7 +321,10 @@ def export_city(
         "center": [r(cbd_lng, 5), r(cbd_lat, 5)],
         "bbox": [r(b[0], 5), r(b[1], 5), r(b[2], 5), r(b[3], 5)],
         "cells": f"{slug}_cells.geojson", "metro": f"{slug}_metro.geojson",
+        "core": f"{slug}_core.geojson",
         "pois": f"{slug}_pois.geojson", "water": f"{slug}_water.geojson",
+        "n_core": n_core, "core_km2": r(core_area, 1), "core_population": core_population,
+        "travel_time": reach,
         "n_land": int(len(gdf)), "n_water": int(gdf.attrs.get("n_water_excluded", 0)),
         "n_metro": n_metro, "n_connectors": n_connectors, "n_pois": int(len(city.pois)),
         "n_metro_edge": metro_edge_cells,

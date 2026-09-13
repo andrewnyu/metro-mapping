@@ -17,7 +17,7 @@ STATIC_FILES = (
     "methodology.css",
     "vercel.json",
 )
-CITY_FILES = ("cells", "metro", "pois", "water")
+CITY_FILES = ("cells", "metro", "core", "pois", "water")
 
 
 def main() -> None:

@@ -19,6 +19,7 @@ from . import economics
 from . import landvalue
 from . import pricing
 from . import rasters
+from . import traveltime
 from .config import Config
 from .data import CityData, layer_paths, load_city_data
 
@@ -146,7 +147,10 @@ def run(cfg: Config, rebuild: bool = False, force_synthetic: bool = False, progr
         cfg, rebuild=rebuild, force_synthetic=force_synthetic, progress=progress)
     gdf = rasters.attach_rasters(
         cfg, gdf, synthetic=city.source == "synthetic", rebuild=rebuild,
-        progress=(lambda f, m: progress(0.90 + f * 0.08, m)) if progress else None)
+        progress=(lambda f, m: progress(0.90 + f * 0.06, m)) if progress else None)
+    gdf = traveltime.attach_travel_time(
+        cfg, gdf, city, rebuild=rebuild,
+        progress=(lambda f, m: progress(0.96 + f * 0.02, m)) if progress else None)
     gdf = landvalue.run_model(cfg, gdf)
     gdf = economics.attach_area_features(cfg, gdf)
     gdf = pricing.apply_price_model(cfg, gdf)

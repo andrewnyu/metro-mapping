@@ -248,6 +248,16 @@ Expected browser behavior:
   from cached OSM layers. Never reuse a v1 table for a v2 threshold.
 - Road bars in `config.yaml` are PHYSICAL km per cell. Do not compare them with
   pre-v2 values (directed edge km, ~2× larger).
+- The delineation is two-tier: `in_metro` (extent) and `in_metro_core` (core,
+  always a subset, no land connectors, urban-centre density floor). Keep the
+  density floors on road-only cells as declared DEGURBA constants (300 / 1,500
+  per km²); do not tune them. `tt_cbd_min` (road travel time to the CBD) is a
+  cached layer from `src/metro/traveltime.py`; it is reported as reach
+  summaries and only cuts the extent when `metro.max_travel_time_min` is set.
+- If you add a manifest field the app reads, keep `core`, `n_core`,
+  `core_km2`, `core_population` and `travel_time.reach` intact; `webapp/app.js`
+  draws the core outline from `<slug>_core.geojson` and `stage_vercel.py`
+  copies it.
 - Do not tune `metro.min_poi_per_cell` / `min_road_km_per_cell` on held-out
   cohort cities. Calibrate on `paper_cohort.json`'s calibration cities with
   `validate_ghsl.py --calibrate`, freeze, then evaluate held-out cities once.

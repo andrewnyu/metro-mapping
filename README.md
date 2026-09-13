@@ -296,6 +296,11 @@ small; if you add or rename a field, change it in `export_webapp.py`
   `admin_land_excluded_km2` (administrative land inside the analysed land grid
   that the footprint excludes). `city_km2` is kept for compatibility and equals
   `admin_geometry_km2`.
+- Two-tier fields: `core` (the `<slug>_core.geojson` polygon), `n_core`,
+  `core_km2`, `core_population`; `provenance.core_thresholds` records the
+  tier-1 bars. `travel_time` holds the reach summary: `source`, `cutoffs_min`,
+  `extent_median_min`, `extent_p90_min`, `extent_unreachable_cells` and
+  `reach[<minutes>]` with `cells`, `km2`, `population`, `core_cells`.
 - Sensitivity fields: `stable_core_km2`, `sensitivity_envelope_km2`,
   `sensitivity_fringe_km2`, `stable_core_pct_of_base`, `possible_expansion_km2`,
   `base_sensitive_km2`, `sensitivity_road_step_km` (nine-run grid: POI bar
@@ -335,6 +340,8 @@ small; if you add or rename a field, change it in `export_webapp.py`
 | `bs` | built-up score |
 | `mt` | in metro (0/1) |
 | `sc` / `se` | stable core / sensitivity envelope membership under the nine-run POI/road threshold grid (0/1); omitted with `--no-sensitivity` |
+| `mc` | in the tier-1 core (0/1); always a subset of `mt` |
+| `tt` | inbound road travel time to the CBD in minutes (free-flow class speeds); null when unreachable by road within the walking fallback |
 | `cn` | connector cell used to bridge a supported land gap (0/1) |
 | `ou` / `nu` | OSM urban eligibility / calibrated-lights-plus-roads eligibility (0/1) |
 | `pop` / `pd` | raster population count / population per km²; omitted when disabled or synthetic |
@@ -445,6 +452,20 @@ published numbers cannot silently come from an older measurement.
   2013 land area where the city is on file; the OSM polygon area is still
   reported as `admin_geometry_km2`. Selected area outside the boundary and
   administrative land excluded from the footprint are reported separately.
+- **Two tiers.** Tier 2 (extent, `in_metro`) is the CBD-connected settled
+  footprint; tier 1 (core, `in_metro_core`) applies the same rule shape with
+  stricter bars inside the extent, an urban-centre density floor (1,500/km²)
+  on road-only cells and no land connectors. Road-only cells in the extent
+  need the DEGURBA cluster floor (300/km²). Both floors are declared
+  constants (`metro.min_pop_density_for_road_cell`,
+  `metro_core.min_pop_density_for_road_cell`) and are skipped when population
+  is disabled.
+- **Road travel time is the functional layer.** `src/metro/traveltime.py`
+  routes inbound time to the CBD on the directed OSM drive graph at free-flow
+  class speeds (`travel_time.speeds_kph`), caches it per grid, and reports
+  reach summaries at 30/45/60 minutes. `metro.max_travel_time_min` (default
+  null) can turn it into a hard cut. Philippine commuting is road-based, so
+  this is the honest commute proxy; it ignores congestion, waiting and ferries.
 - **Thresholds are calibrated on declared cities and frozen.**
   `reference_data/paper_cohort.json` names the 17-city cohort and the five
   calibration cities. `scripts/validate_ghsl.py --calibrate` scores a POI/road
@@ -455,7 +476,8 @@ External validation (read-only; downloads GHSL 100 m built-up tiles and the
 1 km SMOD grid into `data/ghsl_cache/` on first use):
 
 ```bash
-python scripts/validate_ghsl.py --calibrate --output-json output/rerun_v2/calibration.json
+python scripts/validate_ghsl.py --calibrate --tier extent --output-json output/rerun_v2/calibration.json
+python scripts/validate_ghsl.py --calibrate --tier core --output-json output/rerun_v2/calibration_core.json
 python scripts/validate_ghsl.py --output-json output/rerun_v2/validation.json --output-md output/rerun_v2/validation.md
 python scripts/rebuild_cohort.py --output-json output/rerun_v2/rebuild_log.json
 ```
@@ -687,35 +709,40 @@ with population for the Degree-of-Urbanisation method; another absolute signal.
   with drift monitoring by observation date.
 - Until then, treat peso outputs as indicative and prefer the relative index.
 
-## Rerun v2 results (2026-09-13)
+## Rerun v2 results (2026-09-13, two-tier product)
 
 The numbers below are generated from run artifacts (`output/rerun_v2/`):
-`paper_tables.md` (Tables 1-2), `validation.json`, `calibration.json` /
-`calibration_fine.json`, `rebuild_log.json` (layer SHA-256 per city). Do not
-hand-edit them; rerun `scripts/build_paper_tables.py`.
+`paper_tables.md` (Tables 1-3), `validation.json`, `calibration*.json`,
+`rebuild_log.json` (layer SHA-256 per city). Do not hand-edit them; rerun
+`scripts/build_paper_tables.py` and `scripts/build_abstract_md.py`.
 
 Headline changes versus the 6 September numbers, and why:
 
 - Road length is physical (directed/physical 1.92-1.99× in the cohort) and
   establishments are distinct OSM elements, so the old 4 km directed bar was
-  replaced. The new 1.0 km physical bar was chosen on the five calibration
-  cities against CBD-connected GHS-SMOD (IoU plateau 0.5-1.25 km, POI bar
-  irrelevant) and frozen before the twelve held-out cities were scored.
-- Denominators are PSA 2013 declared land areas. Bacolod and Kalibo, which
-  looked like contraction cases against their OSM polygons, are expansion
-  cases against declared land; Surigao is flagged as a proxy circle.
-- The calibrated footprint tracks the DEGURBA urban-cluster extent (class ≥
-  21), which includes peri-urban land, so most footprints are larger than
-  before. Held-out macro IoU is 0.49 (precision 0.66, recall 0.65); the
-  GHS-BUILT-S ≥ 0.10 reference is a dense-core comparison (IoU 0.10, recall
-  1.00) and the cutoff-free contrast is mean built fraction 0.016-0.089 inside
-  the footprint versus 0.000-0.011 outside.
-- Every footprint carries a stable core (55-96% of base area) and a fringe.
+  replaced. Road-only cells now also need the DEGURBA cluster density
+  (300/km²), which stops highway ribbons and farmland road grids qualifying on
+  geometry alone. With the floor active the extent bar was calibrated on the
+  five calibration cities against CBD-connected GHS-SMOD (plateau 0.5-1.0 km,
+  POI bar irrelevant) and frozen at 0.75 km.
+- Two tiers: the extent (`in_metro`) and a dense core (`in_metro_core`, same
+  rule with a 1,500/km² floor, no land connectors). Core bars are immaterial
+  (IoU 0.66-0.68 across the whole grid) and were frozen at POI 3 / 1.0 km.
+- Denominators are PSA 2013 declared land areas; Surigao is flagged as a proxy
+  circle.
+- Held-out (12 cities): extent IoU 0.41 against the SMOD urban-cluster extent
+  with precision 0.89 and recall 0.43 (conservative by design); core IoU 0.56
+  against SMOD semi-dense-and-denser classes (precision 0.71, recall 0.70).
+  Mean built-up fraction is 0.030-0.149 inside the extent versus 0.001-0.012
+  outside. Stable cores are 79-100% of base area.
+- Road travel time to the CBD is exported per cell and summarised at 30/45/60
+  minutes; 98-100% of each extent lies within 60 free-flow minutes.
+- Disclosure: the held-out cities were scored once under the pre-floor rule
+  and once after; the floor was introduced on domain grounds, not on those
+  scores. See `ALGORITHM_REVIEW.md`.
 
-See `output/rerun_v2/paper_tables.md` for the per-city tables and
-`ALGORITHM_REVIEW.md` for the status of each audit finding. The sections that
-follow are retained as history of the pre-v2 prototypes; their absolute
-numbers are superseded.
+The sections that follow are retained as history of the pre-v2 prototypes;
+their absolute numbers are superseded.
 
 ## Prototype findings — population & night lights (historical, pre-v2)
 

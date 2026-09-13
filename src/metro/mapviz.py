@@ -36,9 +36,11 @@ POI_COLORS = {
 
 
 # ----------------------------------------------------------------------
-def metro_polygon(gdf: gpd.GeoDataFrame, smooth_m: float = 150.0):
-    """Dissolve the in-metro hexes into one (multi)polygon, lightly smoothed."""
-    metro = gdf[gdf["in_metro"]]
+def metro_polygon(gdf: gpd.GeoDataFrame, smooth_m: float = 150.0, column: str = "in_metro"):
+    """Dissolve the selected hexes (extent or core) into one (multi)polygon, lightly smoothed."""
+    if column not in gdf.columns:
+        return None
+    metro = gdf[gdf[column].astype(bool)]
     if metro.empty:
         return None
     utm = metro.estimate_utm_crs()
@@ -48,9 +50,9 @@ def metro_polygon(gdf: gpd.GeoDataFrame, smooth_m: float = 150.0):
     return gpd.GeoSeries([g], crs=utm).to_crs(WGS84).iloc[0]
 
 
-def polygon_geojson(gdf: gpd.GeoDataFrame) -> dict:
-    """Metro polygon as a GeoJSON FeatureCollection dict (no disk I/O)."""
-    poly = metro_polygon(gdf)
+def polygon_geojson(gdf: gpd.GeoDataFrame, column: str = "in_metro", name: str = "metro_area") -> dict:
+    """Metro (or core) polygon as a GeoJSON FeatureCollection dict (no disk I/O)."""
+    poly = metro_polygon(gdf, column=column)
     area_km2 = 0.0
     if poly is not None:
         gs = gpd.GeoSeries([poly], crs=WGS84)
@@ -59,7 +61,7 @@ def polygon_geojson(gdf: gpd.GeoDataFrame) -> dict:
         "type": "FeatureCollection",
         "features": [] if poly is None else [{
             "type": "Feature",
-            "properties": {"name": "metro_area", "cells": int(gdf["in_metro"].sum()),
+            "properties": {"name": name, "cells": int(gdf[column].astype(bool).sum()),
                            "area_km2": round(area_km2, 1)},
             "geometry": mapping(poly),
         }],

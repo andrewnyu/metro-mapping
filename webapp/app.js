@@ -2,7 +2,7 @@
 const state = {
   city: null, view: "metro", metric: "land_value", scale: "linear",
   weights: [], selected: null, hover: null,
-  metroOnly: true, showMetro: true, showConnectors: false, showWater: false, showPois: false,
+  metroOnly: true, showMetro: true, showCore: true, showConnectors: false, showWater: false, showPois: false,
 };
 let MAN, CITY, CELLS, METRO, POIS, WATER, LV = {}, map, colorScale, chart, cbdMarker;
 
@@ -124,6 +124,12 @@ function buildMap() {
       paint: { "line-color": "#c5221f", "line-width": 3, "line-dasharray": [2, 1] },
     });
 
+    map.addSource("core", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "core-line", type: "line", source: "core",
+      paint: { "line-color": "#7a1f1c", "line-width": 2.2 },
+    });
+
     map.addSource("pois", { type: "geojson", data: emptyFC() });
     map.addLayer({
       id: "pois-pt", type: "circle", source: "pois",
@@ -158,13 +164,15 @@ async function loadCity(slug) {
   map.getSource("pois").setData(emptyFC());
   map.getSource("water").setData(emptyFC());
 
-  const [cells, metro] = await Promise.all([
+  const [cells, metro, core] = await Promise.all([
     fetch("data/" + CITY.cells, { cache: "no-cache" }).then(r => r.json()),
     fetch("data/" + CITY.metro, { cache: "no-cache" }).then(r => r.json()),
+    CITY.core ? fetch("data/" + CITY.core, { cache: "no-cache" }).then(r => r.json()).catch(() => emptyFC()) : Promise.resolve(emptyFC()),
   ]);
   CELLS = cells; METRO = metro;
   map.getSource("cells").setData(CELLS);
   map.getSource("metro").setData(METRO);
+  map.getSource("core").setData(core);
   applyLayerState();
 
   if (cbdMarker) cbdMarker.remove();
@@ -309,10 +317,14 @@ function renderCityStats() {
         : (CITY.price_model_n_cities || 0).toLocaleString()],
     ["Priced metro cells", (CITY.n_price_cells || 0).toLocaleString()],
   ] : [
-    ["Metro cells", nMetro.toLocaleString()],
-    ["Population (2020)", CITY.metro_population == null ? "—" : fmt(CITY.metro_population, 0)],
+    ["Extent cells", nMetro.toLocaleString()],
+    ["Extent population", CITY.metro_population == null ? "—" : fmt(CITY.metro_population, 0)],
+    ["Extent area", fmt(CITY.metro_km2, 0) + " km²"],
+    ["Core area", CITY.core_km2 == null ? "—" : fmt(CITY.core_km2, 0) + " km²"],
+    ["Core population", CITY.core_population == null ? "—" : fmt(CITY.core_population, 0)],
+    ["Within 45 min", reachLabel(45)],
+    ["Within 60 min", reachLabel(60)],
     ["Centre cells", CITY.n_urban_centre == null ? "—" : fmt(CITY.n_urban_centre, 0)],
-    ["Metro area", fmt(CITY.metro_km2, 0) + " km²"],
     ["Connectors", nConnectors.toLocaleString()],
     ["Land cells", CITY.n_land.toLocaleString()],
     ["Water cells", (CITY.n_water ?? 0).toLocaleString()],
@@ -338,6 +350,12 @@ function renderCityStats() {
   if (state.view !== "prices" && CITY.n_urban_centre === 0) {
     $("#cityStats").innerHTML += `<div class="metro-note">No ≥50,000-person high-density population centre in this study area. The footprint is supported by OSM activity; metropolitan status needs review.</div>`;
   }
+}
+
+function reachLabel(minutes) {
+  const r = CITY.travel_time && CITY.travel_time.reach && CITY.travel_time.reach[String(minutes)];
+  if (!r || r.km2 == null) return "—";
+  return fmt(r.km2, 0) + " km² · " + (r.population == null ? "" : fmt(r.population, 0));
 }
 
 /* ---------------- colour + values ---------------- */
@@ -500,7 +518,7 @@ function renderDetail() {
   drawCompChart(p);
 }
 const stat = (k, v) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`;
-const cellStatus = p => p.cn ? "connector cell" : (p.mt ? "in metro" : "outside metro");
+const cellStatus = p => p.cn ? "connector cell" : (p.mc ? "core" : (p.mt ? "extent" : "outside metro"));
 
 function drawCompChart(p) {
   const w = state.weights, sw = w.reduce((a, b) => a + b, 0) || 1;
@@ -569,6 +587,8 @@ function wireControls() {
 
   $("#tglMetro").addEventListener("change", e =>
     { state.showMetro = e.target.checked; applyLayerState(); });
+  $("#tglCore").addEventListener("change", e =>
+    { state.showCore = e.target.checked; applyLayerState(); });
   $("#tglConnectors").addEventListener("change", e =>
     { state.showConnectors = e.target.checked; applyLayerState(); });
   $("#tglWater").addEventListener("change", async e => {
@@ -612,6 +632,7 @@ function applyLayerState() {
   map.setFilter("cells-fill", cellFilter);
   map.setFilter("cells-line", cellFilter);
   map.setLayoutProperty("metro-line", "visibility", metroView && state.showMetro ? "visible" : "none");
+  map.setLayoutProperty("core-line", "visibility", metroView && state.showCore ? "visible" : "none");
   const connectorVis = metroView && state.showConnectors ? "visible" : "none";
   map.setLayoutProperty("connector-fill", "visibility", connectorVis);
   map.setLayoutProperty("connector-line", "visibility", connectorVis);
