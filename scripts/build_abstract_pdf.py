@@ -235,6 +235,10 @@ def story(width: float):
     hi_name, hi_ratio = max(ratios, key=lambda t: t[1])
     cores = [c["stable_core_pct_of_base"] for c in T["cities"] if c["stable_core_pct_of_base"] is not None]
     infl = [c["road_length_inflation"] for c in T["cities"] if c["road_length_inflation"]]
+    core_share = [c["core_km2"] / c["metro_km2"] for c in T["cities"]
+                  if c.get("core_km2") and c.get("metro_km2")]
+    core_pop_share = [c["core_population"] / c["metro_population"] for c in T["cities"]
+                      if c.get("core_population") and c.get("metro_population")]
 
     f = []
     P = lambda t, s="body": Paragraph(t, S[s])
@@ -254,25 +258,31 @@ def story(width: float):
 
     f.append(P("ABSTRACT", "h2"))
     abstract = (
-        "Outside Metro Manila, Philippine metropolitan labels are widely used but lack a "
-        "consistent, reproducible boundary, and administrative limits are poor proxies in both "
-        "directions. We present an open-data method for delineating a CBD-connected built-up "
-        "activity footprint around a core city. A city boundary plus 12&nbsp;km buffer is tiled "
-        "with H3 resolution-8 cells. OpenStreetMap supplies distinct establishments, physical "
-        "(direction-deduplicated) road length and water; WorldPop 2020 supplies population. A cell "
-        "is urban on an absolute bar: enough establishments, or a dense road grid corroborated by "
-        "establishment access, or membership in a population centre adapted from Degree of "
-        "Urbanisation thresholds. The footprint is the qualifying component connected to an "
-        "automatically detected central business district, with limited water bridging and "
-        "separately flagged land connectors. The road bar was calibrated on five declared cities "
-        "against the GHS-SMOD 2020 grid and frozen; twelve held-out cities were then scored once. "
-        f"Held-out macro IoU against the CBD-connected SMOD urban extent is {_n(held.get('macro_iou_smod_cbd'), 2)} "
-        f"(precision {_n(held.get('macro_precision_smod_cbd'), 2)}, recall {_n(held.get('macro_recall_smod_cbd'), 2)}); "
-        f"against GHS-BUILT-S built-up surface it is {_n(held.get('macro_iou_built_cbd'), 2)}. "
-        f"Using declared PSA land areas as denominators, the same rule yields {_n(lo_ratio, 1, '%')} of "
-        f"{lo_name}'s land and {_n(hi_ratio, 1, '%')} of {hi_name}'s, and every footprint is reported "
-        "with a stable core and a sensitivity fringe under a nine-run threshold ensemble. The output "
-        "is a morphological footprint, not a commuting-defined functional urban area."
+        "Outside Metro Manila, metropolitan labels in the Philippines are widely used but lack "
+        "consistent, reproducible boundaries. Administrative limits may include vast rural "
+        "territories or truncate continuous urban development. We present an open-data method that "
+        "delineates two nested, CBD-connected products around a core city: a settled extent and a "
+        "dense core. The method combines OpenStreetMap establishments, physical road length, and "
+        "water features with WorldPop 2020 population on an H3 grid. Cells qualify through fixed "
+        "activity and population thresholds, after which only the component connected to the "
+        "detected CBD is retained. Inbound road travel time provides a functional measure of "
+        "metropolitan accessibility suited to the road-based nature of Philippine commuting. "
+        "Thresholds were calibrated against GHS-SMOD 2020 in five cities and evaluated unchanged "
+        "in twelve held-out cities. "
+        f"Held-out macro intersection-over-union was {_n(held.get('macro_iou_smod_cbd'), 2)} for settled extents "
+        f"and {_n(held.get('macro_iou_core_smod_dense_cbd'), 2)} for dense cores, while extent precision was "
+        f"{_n(held.get('macro_precision_smod_cbd'), 2)} and recall was {_n(held.get('macro_recall_smod_cbd'), 2)}. "
+        f"Dense cores contained {100 * min(core_pop_share):.0f}-{100 * max(core_pop_share):.0f}% of each extent's "
+        f"population while occupying {100 * min(core_share):.0f}-{100 * max(core_share):.0f}% of its area. "
+        "Relative to declared Philippine Statistics Authority land areas, the method contracted "
+        f"{lo_name}'s footprint to {_n(lo_ratio, 1, '%')} while expanding {hi_name}'s to "
+        f"{_n(hi_ratio, 1, '%')}, showing that one rule can handle both rural jurisdictions and "
+        "cross-boundary conurbations. Sensitivity tests identified a stable core in every footprint. "
+        "The delineations provide a consistent basis for metropolitan transport and infrastructure "
+        "planning, coordination across local-government boundaries, identification of underserved "
+        "growth corridors, and more connected, inclusive, and resilient urban development. "
+        "Incorporating mapped public-transport routes could further strengthen their representation "
+        "of commuter accessibility."
     )
     box = Table([[Paragraph(abstract, S["abstract"])]], colWidths=[width - 28])
     box.setStyle(TableStyle([
@@ -457,9 +467,6 @@ def story(width: float):
     f.append(grid_table(rows, [92] + [rest3 * w for w in (0.09, 0.09, 0.11, 0.08, 0.08, 0.09, 0.17, 0.17, 0.12)],
                         numeric_from=1))
     f.append(Spacer(1, 8))
-    core_share = [c["core_km2"] / c["metro_km2"] for c in T["cities"] if c.get("core_km2") and c.get("metro_km2")]
-    core_pop_share = [c["core_population"] / c["metro_population"] for c in T["cities"]
-                      if c.get("core_population") and c.get("metro_population")]
     r60 = [c["reach60_km2"] / c["metro_km2"] for c in T["cities"] if c.get("reach60_km2") is not None and c.get("metro_km2")]
     f.append(P(
         "The two tiers answer the objection that a settled extent adds area faster than people. The core "

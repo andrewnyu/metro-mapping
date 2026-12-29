@@ -54,35 +54,39 @@ the same file. Do not hand-edit numbers.
 
 ## Abstract
 
-Outside Metro Manila, Philippine metropolitan labels are widely used but lack a
-consistent, reproducible boundary, and administrative limits are poor proxies
-in both directions. We present an open-data method that delineates two nested
-products around a core city: a **settled extent** and a **dense core**, both
-CBD-connected. A city boundary plus 12 km buffer is tiled with H3 resolution-8
-cells. OpenStreetMap supplies distinct establishments, physical (direction-
-deduplicated) road length and water; WorldPop 2020 supplies population. A cell
-enters the extent on an absolute bar: at least {th['min_poi_per_cell']}
-establishments, or at least {th['min_road_km_per_cell']} km of physical road
-with establishment access ≥ {th['min_establishment_access_for_road_cell']} and
-a WorldPop density of at least {th['min_pop_density_for_road_cell']} persons/km²
-(the Degree of Urbanisation cluster floor), or membership in a population
-centre. The core applies the same rule inside the extent with a
-{cth.get('min_pop_density_for_road_cell')} persons/km² floor and no land
-connectors. Because Philippine commuting is road-based, inbound road travel
-time to the CBD is computed for every cell as the functional layer. Bars were
-calibrated on five declared cities against GHS-SMOD 2020 and frozen; twelve
-held-out cities were then scored once. Held-out macro IoU is
-{held['macro_iou_smod_cbd']:.2f} for the extent against the CBD-connected
-urban-cluster extent (precision {held['macro_precision_smod_cbd']:.2f}, recall
-{held['macro_recall_smod_cbd']:.2f}) and {f2(core_iou)} for the core against the
-semi-dense-and-denser classes. The core covers {100*min(core_share):.0f}-{100*max(core_share):.0f}%
-of each extent's area but {100*min(core_pop):.0f}-{100*max(core_pop):.0f}% of its
-population, and {100*min(r60):.0f}-{100*max(r60):.0f}% of each extent lies within
-60 free-flow minutes of the CBD. With declared PSA land areas as denominators
-the same rule yields {lo[1]:.1f}% of {lo[0]}'s land and {hi[1]:.1f}% of {hi[0]}'s;
-every footprint carries a stable core ({min(cores):.0f}-{max(cores):.0f}% of base
-area) and a sensitivity fringe. The output is morphological plus a road-time
-proxy, not a commuting-flow functional urban area.
+Outside Metro Manila, metropolitan labels in the Philippines are widely used
+but lack consistent, reproducible boundaries. Administrative limits may
+include vast rural territories or truncate continuous urban development. We
+present an open-data method that delineates two nested, CBD-connected products
+around a core city: a settled extent and a dense core.
+
+The method combines OpenStreetMap establishments, physical road length, and
+water features with WorldPop 2020 population on an H3 grid. Cells qualify
+through fixed activity and population thresholds, after which only the
+component connected to the detected CBD is retained. Inbound road travel time
+provides a functional measure of metropolitan accessibility suited to the
+road-based nature of Philippine commuting.
+
+Thresholds were calibrated against GHS-SMOD 2020 in five cities and evaluated
+unchanged in twelve held-out cities. Held-out macro intersection-over-union was
+{held['macro_iou_smod_cbd']:.2f} for settled extents and {f2(core_iou)} for
+dense cores, while extent precision was
+{held['macro_precision_smod_cbd']:.2f} and recall was
+{held['macro_recall_smod_cbd']:.2f}. Dense cores contained
+{100*min(core_pop):.0f}-{100*max(core_pop):.0f}% of each extent's population
+while occupying {100*min(core_share):.0f}-{100*max(core_share):.0f}% of its
+area. Relative to declared Philippine Statistics Authority land areas, the
+method contracted {lo[0]}'s footprint to {lo[1]:.1f}% while expanding
+{hi[0]}'s to {hi[1]:.1f}%, showing that one rule can handle both rural
+jurisdictions and cross-boundary conurbations. Sensitivity tests identified a
+stable core in every footprint.
+
+The delineations provide a consistent basis for metropolitan transport and
+infrastructure planning, coordination across local-government boundaries,
+identification of underserved growth corridors, and more connected,
+inclusive, and resilient urban development. Incorporating mapped
+public-transport routes could further strengthen their representation of
+commuter accessibility.
 
 **Keywords:** urban extent delineation; built-up footprint; Philippines;
 OpenStreetMap; WorldPop; GHSL; Degree of Urbanisation; road travel time; H3.
